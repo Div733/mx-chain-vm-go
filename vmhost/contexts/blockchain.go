@@ -259,6 +259,11 @@ func (context *blockchainContext) CurrentRandomSeed() []byte {
 	return context.blockChainHook.CurrentRandomSeed()
 }
 
+// ApplyDRWASyncEnvelopeBytes applies an encoded DRWA sync envelope through the blockchain hook.
+func (context *blockchainContext) ApplyDRWASyncEnvelopeBytes(payload []byte, callerAddress []byte) error {
+	return context.blockChainHook.ApplyDRWASyncEnvelopeBytes(payload, callerAddress)
+}
+
 // RoundTime returns the duruation of a round
 func (context *blockchainContext) RoundTime() uint64 {
 	return context.blockChainHook.RoundTime()

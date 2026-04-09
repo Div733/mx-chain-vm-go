@@ -33,6 +33,7 @@ type BlockchainHookStub struct {
 	EpochStartBlockRoundCalled       func() uint64
 
 	ProcessBuiltInFunctionCalled            func(input *vmcommon.ContractCallInput) (*vmcommon.VMOutput, error)
+	ApplyDRWASyncEnvelopeBytesCalled        func(payload []byte, callerAddress []byte) error
 	GetBuiltinFunctionNamesCalled           func() vmcommon.FunctionNames
 	GetAllStateCalled                       func(address []byte) (map[string][]byte, error)
 	GetUserAccountCalled                    func(address []byte) (vmcommon.UserAccountHandler, error)
@@ -214,6 +215,14 @@ func (b *BlockchainHookStub) ProcessBuiltInFunction(input *vmcommon.ContractCall
 		return b.ProcessBuiltInFunctionCalled(input)
 	}
 	return &vmcommon.VMOutput{}, nil
+}
+
+// ApplyDRWASyncEnvelopeBytes mocked method
+func (b *BlockchainHookStub) ApplyDRWASyncEnvelopeBytes(payload []byte, callerAddress []byte) error {
+	if b.ApplyDRWASyncEnvelopeBytesCalled != nil {
+		return b.ApplyDRWASyncEnvelopeBytesCalled(payload, callerAddress)
+	}
+	return nil
 }
 
 // GetBuiltinFunctionNames mocked method

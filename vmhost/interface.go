@@ -107,6 +107,7 @@ type BlockchainContext interface {
 	IsPaused(tokenID []byte) bool
 	GetUserAccount(address []byte) (vmcommon.UserAccountHandler, error)
 	ProcessBuiltInFunction(input *vmcommon.ContractCallInput) (*vmcommon.VMOutput, error)
+	ApplyDRWASyncEnvelopeBytes(payload []byte, callerAddress []byte) error
 	GetSnapshot() int
 	RevertToSnapshot(snapshot int)
 	ClearCompiledCodes()

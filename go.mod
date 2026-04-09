@@ -42,3 +42,8 @@ require (
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace (
+	github.com/multiversx/mx-chain-scenario-go => /home/divesh/Desktop/RWA/FINAL/RWA/mx-chain-scenario-go
+	github.com/multiversx/mx-chain-vm-common-go => /home/divesh/Desktop/RWA/FINAL/RWA/mx-chain-vm-common-go
+)

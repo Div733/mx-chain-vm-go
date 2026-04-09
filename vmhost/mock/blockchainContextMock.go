@@ -213,6 +213,11 @@ func (b *BlockchainContextMock) ProcessBuiltInFunction(_ *vmcommon.ContractCallI
 	return &vmcommon.VMOutput{}, nil
 }
 
+// ApplyDRWASyncEnvelopeBytes -
+func (b *BlockchainContextMock) ApplyDRWASyncEnvelopeBytes(_ []byte, _ []byte) error {
+	return nil
+}
+
 // GetSnapshot -
 func (b *BlockchainContextMock) GetSnapshot() int {
 	return 0
