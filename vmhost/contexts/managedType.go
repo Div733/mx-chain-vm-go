@@ -65,6 +65,7 @@ type backTransfers struct {
 	ESDTTransfers []*vmcommon.ESDTTransfer
 	CallValue     *big.Int
 	LastIndex     uint32
+	initialized   bool
 }
 
 type managedTypesState struct {
@@ -836,13 +837,14 @@ func (context *managedTypesContext) getKeyValueFromManagedMap(mMapHandle int32, 
 // AddBackTransfers add transfers to back transfers structure
 func (context *managedTypesContext) AddBackTransfers(value *big.Int, transfers []*vmcommon.ESDTTransfer, index uint32) {
 	backTrs := &context.managedTypesValues.backTransfers
-	if context.host.EnableEpochsHandler().IsFlagEnabled(vmhost.FixBackTransferOPCODE) && backTrs.LastIndex >= index {
+	if context.host.EnableEpochsHandler().IsFlagEnabled(vmhost.FixBackTransferOPCODE) && backTrs.initialized && backTrs.LastIndex >= index {
 		return
 	}
 
-	if backTrs.LastIndex < index {
+	if !backTrs.initialized || backTrs.LastIndex < index {
 		backTrs.LastIndex = index
 	}
+	backTrs.initialized = true
 
 	backTrs.CallValue.Add(backTrs.CallValue, value)
 	if len(transfers) > 0 {
@@ -867,6 +869,7 @@ func cloneBackTransfers(currentBackTransfers backTransfers) backTransfers {
 		ESDTTransfers: make([]*vmcommon.ESDTTransfer, len(currentBackTransfers.ESDTTransfers)),
 		CallValue:     big.NewInt(0).Set(currentBackTransfers.CallValue),
 		LastIndex:     currentBackTransfers.LastIndex,
+		initialized:   currentBackTransfers.initialized,
 	}
 
 	for index, transfer := range currentBackTransfers.ESDTTransfers {

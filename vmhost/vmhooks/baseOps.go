@@ -250,10 +250,17 @@ func (context *VMHooksImpl) SignalError(messageOffset executor.MemPtr, messageLe
 	metering := context.GetMeteringContext()
 	metering.StartGasTracing(signalErrorName)
 
-	gasToUse := metering.GasSchedule().BaseOpsAPICost.SignalError
-	gasToUse += metering.GasSchedule().BaseOperationCost.PersistPerByte * uint64(messageLength)
+	gasToUse, err := computeSignalErrorGas(
+		metering.GasSchedule().BaseOpsAPICost.SignalError,
+		metering.GasSchedule().BaseOperationCost.PersistPerByte,
+		messageLength,
+	)
+	if err != nil {
+		context.FailExecution(err)
+		return
+	}
 
-	err := metering.UseGasBounded(gasToUse)
+	err = metering.UseGasBounded(gasToUse)
 	if err != nil && runtime.UseGasBoundedShouldFailExecution() {
 		context.FailExecution(err)
 		return
@@ -834,6 +841,7 @@ func (context *VMHooksImpl) TransferValueExecuteWithHost(
 }
 
 // TransferValueExecuteWithTypedArgs - transferValueExecute with args already read from memory
+// Gas for TransferValue is charged by the caller (TransferValueExecuteWithHost); do not charge it here.
 func TransferValueExecuteWithTypedArgs(
 	host vmhost.VMHost,
 	dest []byte,
@@ -846,18 +854,11 @@ func TransferValueExecuteWithTypedArgs(
 	metering := host.Metering()
 	output := host.Output()
 
-	gasToUse := metering.GasSchedule().BaseOpsAPICost.TransferValue
-	err := metering.UseGasBounded(gasToUse)
-
-	if err != nil && runtime.UseGasBoundedShouldFailExecution() {
-		FailExecution(host, err)
-		return 1
-	}
-
 	sender := runtime.GetContextAddress()
 
 	var contractCallInput *vmcommon.ContractCallInput
 	if len(function) > 0 {
+		var err error
 		contractCallInput, err = prepareIndirectContractCallInput(
 			host,
 			sender,
@@ -866,7 +867,7 @@ func TransferValueExecuteWithTypedArgs(
 			dest,
 			function,
 			args,
-			gasToUse,
+			0,
 			false,
 		)
 		if err != nil {
@@ -907,14 +908,12 @@ func TransferValueExecuteWithTypedArgs(
 		return 0
 	}
 
-	err = metering.UseGasBounded(uint64(gasLimit))
-	if err != nil && runtime.UseGasBoundedShouldFailExecution() {
+	if err := metering.UseGasBounded(uint64(gasLimit)); err != nil && runtime.UseGasBoundedShouldFailExecution() {
 		FailExecution(host, err)
 		return 1
 	}
 
-	err = output.Transfer(dest, sender, uint64(gasLimit), 0, value, nil, []byte(data), vm.DirectCall)
-	if err != nil {
+	if err := output.Transfer(dest, sender, uint64(gasLimit), 0, value, nil, []byte(data), vm.DirectCall); err != nil {
 		FailExecution(host, err)
 		return 1
 	}
@@ -1151,8 +1150,16 @@ func TransferESDTNFTExecuteWithTypedArgsWithFailure(
 
 	output := host.Output()
 
-	gasToUse := metering.GasSchedule().BaseOpsAPICost.TransferValue * uint64(len(transfers))
-	err := metering.UseGasBounded(gasToUse)
+	gasToUse, err := computeTransferBatchBaseGas(
+		metering.GasSchedule().BaseOpsAPICost.TransferValue,
+		len(transfers),
+	)
+	if err != nil {
+		FailExecution(host, err)
+		return 1
+	}
+
+	err = metering.UseGasBounded(gasToUse)
 	if err != nil && runtime.UseGasBoundedShouldFailExecution() {
 		FailExecution(host, err)
 		return 1
@@ -1237,8 +1244,16 @@ func TransferESDTNFTExecuteByUserWithTypedArgs(
 
 	output := host.Output()
 
-	gasToUse := metering.GasSchedule().BaseOpsAPICost.TransferValue * uint64(len(transfers))
-	err := metering.UseGasBounded(gasToUse)
+	gasToUse, err := computeTransferBatchBaseGas(
+		metering.GasSchedule().BaseOpsAPICost.TransferValue,
+		len(transfers),
+	)
+	if err != nil {
+		FailExecution(host, err)
+		return 1
+	}
+
+	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		FailExecution(host, err)
 		return 1
@@ -2248,6 +2263,10 @@ func SetStorageLockWithTypedArgs(host vmhost.VMHost, key []byte, lockTimestamp i
 
 // GetStorageLock VMHooks implementation.
 // @autogenerate(VMHooks)
+//
+// Deprecated: GetStorageLock returns a raw Unix timestamp, not a boolean lock
+// status. Checking result != 0 will treat expired locks as active.
+// Use IsStorageLocked to check whether a lock is currently active.
 func (context *VMHooksImpl) GetStorageLock(keyOffset executor.MemPtr, keyLength executor.MemLength) int64 {
 	metering := context.GetMeteringContext()
 	storage := context.GetStorageContext()
@@ -2286,7 +2305,8 @@ func (context *VMHooksImpl) GetStorageLock(keyOffset executor.MemPtr, keyLength 
 
 	timeLock := big.NewInt(0).SetBytes(data).Int64()
 
-	// TODO if timelock <= currentTimeStamp { fail somehow }
+	// GetStorageLock is a raw storage read helper. Expiry enforcement belongs
+	// to IsStorageLocked(), which compares the returned timestamp to block time.
 
 	return timeLock
 }
@@ -3915,4 +3935,35 @@ func executeOnDestContextFromAPI(host vmhost.VMHost, input *vmcommon.ContractCal
 	}
 
 	return vmOutput, err
+}
+
+func computeSignalErrorGas(baseGas uint64, persistPerByte uint64, messageLength executor.MemLength) (uint64, error) {
+	if messageLength < 0 {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	lengthGas, err := math.MulUint64WithErr(persistPerByte, uint64(messageLength))
+	if err != nil {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	totalGas, err := math.AddUint64WithErr(baseGas, lengthGas)
+	if err != nil {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	return totalGas, nil
+}
+
+func computeTransferBatchBaseGas(transferValueGas uint64, numTransfers int) (uint64, error) {
+	if numTransfers < 0 {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	totalGas, err := math.MulUint64WithErr(transferValueGas, uint64(numTransfers))
+	if err != nil {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	return totalGas, nil
 }

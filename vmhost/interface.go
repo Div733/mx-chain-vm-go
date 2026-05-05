@@ -107,6 +107,9 @@ type BlockchainContext interface {
 	IsPaused(tokenID []byte) bool
 	GetUserAccount(address []byte) (vmcommon.UserAccountHandler, error)
 	ProcessBuiltInFunction(input *vmcommon.ContractCallInput) (*vmcommon.VMOutput, error)
+	ApplyDRWASyncEnvelopeBytes(payload []byte, callerAddress []byte) error
+	QueryDRWANativeGovernance(queryType uint32, key []byte) ([]byte, error)
+	IsAuthorizedDRWASyncCaller(callerAddress []byte) bool
 	GetSnapshot() int
 	RevertToSnapshot(snapshot int)
 	ClearCompiledCodes()
@@ -118,7 +121,6 @@ type RuntimeContext interface {
 	StateStack
 
 	GetVMExecutor() executor.Executor
-	ReplaceVMExecutor(vmExecutor executor.Executor)
 	InitStateFromContractCallInput(input *vmcommon.ContractCallInput)
 	SetCustomCallFunction(callFunction string)
 	GetVMInput() *vmcommon.ContractCallInput
@@ -168,6 +170,13 @@ type RuntimeContext interface {
 	GetPrevTxHash() []byte
 	EndExecution()
 	ValidateInstances() error
+}
+
+// TestRuntimeContext extends RuntimeContext with test-only methods.
+// Use a type assertion to vmhost.TestRuntimeContext to access ReplaceVMExecutor in tests.
+type TestRuntimeContext interface {
+	RuntimeContext
+	ReplaceVMExecutor(vmExecutor executor.Executor)
 }
 
 // InstanceTracker defines the functionality needed for interacting with the instance tracker

@@ -601,7 +601,7 @@ func (host *vmHost) ExecuteOnSameContext(input *vmcommon.ContractCallInput) erro
 
 	var err error
 
-	defer host.finishExecuteOnSameContext(err)
+	defer func() { host.finishExecuteOnSameContext(err) }()
 
 	// Perform a value transfer to the called SC. If the execution fails, this
 	// transfer will not persist.

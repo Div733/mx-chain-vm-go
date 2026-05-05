@@ -49,10 +49,6 @@ func NewStorageContext(
 		return nil, vmhost.ErrNilBlockChainHook
 	}
 
-	if check.IfNil(host) {
-		return nil, vmhost.ErrNilVMHost
-	}
-
 	context := &storageContext{
 		host:                       host,
 		blockChainHook:             blockChainHook,
@@ -553,14 +549,8 @@ func computeGasForStorageLoadBasedOnTrieDepth(trieDepth int64, coefficients conf
 	}
 
 	if fx < int64(coefficients.MinGasCost) {
-		logStorage.Error("invalid value for gas cost",
-			"quadratic coefficient", coefficients.Quadratic,
-			"linear coefficient", coefficients.Linear,
-			"constant coefficient", coefficients.Constant,
-			"trie depth", trieDepth,
-			"min gas cost", coefficients.MinGasCost,
-		)
-		return staticGasCost, nil
+		return 0, fmt.Errorf("gas schedule misconfiguration: fx=%d is below MinGasCost=%d (quadratic=%d, linear=%d, constant=%d, trieDepth=%d)",
+			fx, coefficients.MinGasCost, coefficients.Quadratic, coefficients.Linear, coefficients.Constant, trieDepth)
 	}
 
 	return uint64(fx), nil

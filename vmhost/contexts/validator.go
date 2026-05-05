@@ -97,14 +97,18 @@ func (validator *wasmValidator) verifyValidFunctionName(functionName string) err
 }
 
 func verifyCallFunction(functionName string) error {
-	const maxLengthOfFunctionName = 256
+	// functionNameLengthLimit is 256: the >= operator means the actual maximum
+	// accepted length is 255 bytes. Use >= with 256 (not > with 255) so that
+	// changing this value to 255 would lower the limit to 254, making the
+	// intent explicit.
+	const functionNameLengthLimit = 256
 
 	errInvalidName := fmt.Errorf("%w: %s", vmhost.ErrInvalidFunctionName, functionName)
 
 	if len(functionName) == 0 {
 		return errInvalidName
 	}
-	if len(functionName) >= maxLengthOfFunctionName {
+	if len(functionName) >= functionNameLengthLimit {
 		return errInvalidName
 	}
 	if isFirstCharacterNumeric(functionName) {

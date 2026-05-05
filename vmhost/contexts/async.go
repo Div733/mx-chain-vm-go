@@ -2,7 +2,7 @@ package contexts
 
 import (
 	"bytes"
-	"fmt"
+	"encoding/hex"
 	"math/big"
 
 	"github.com/multiversx/mx-chain-core-go/core/check"
@@ -183,7 +183,7 @@ func (context *asyncContext) PushState() {
 		callbackData:       context.callbackData,
 		gasAccumulated:     context.gasAccumulated,
 		returnData:         context.returnData,
-		asyncCallGroups:    context.asyncCallGroups, // TODO matei-p use cloneCallGroups()?
+		asyncCallGroups:    context.cloneCallGroups(),
 
 		callType:                     context.callType,
 		callbackAsyncInitiatorCallID: context.callbackAsyncInitiatorCallID,
@@ -194,6 +194,12 @@ func (context *asyncContext) PushState() {
 	}
 
 	context.stateStack = append(context.stateStack, newState)
+}
+
+func (context *asyncContext) cloneStateStack() []*asyncContext {
+	cloned := make([]*asyncContext, len(context.stateStack))
+	copy(cloned, context.stateStack)
+	return cloned
 }
 
 func (context *asyncContext) cloneCallGroups() []*vmhost.AsyncCallGroup {
@@ -264,7 +270,7 @@ func (context *asyncContext) Clone() vmhost.AsyncContext {
 		marshalizer:                  context.marshalizer,
 		callArgsParser:               context.callArgsParser,
 		esdtTransferParser:           context.esdtTransferParser,
-		stateStack:                   context.stateStack,
+		stateStack:                   context.cloneStateStack(),
 	}
 }
 
@@ -1037,8 +1043,12 @@ func (context *asyncContext) GetCallbackClosure() ([]byte, error) {
 
 // DebugCallIDAsString - just for debug purposes
 func DebugCallIDAsString(arr []byte) string {
-	if len(arr) > 3 {
-		return "[" + string(arr)[:5] + "...]"
+	if len(arr) == 0 {
+		return "[]"
 	}
-	return fmt.Sprint(arr)
+	encoded := hex.EncodeToString(arr)
+	if len(encoded) > 8 {
+		return "[" + encoded[:8] + "...]"
+	}
+	return "[" + encoded + "]"
 }

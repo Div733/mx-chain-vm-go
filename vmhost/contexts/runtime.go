@@ -25,6 +25,8 @@ var mapNewCryptoAPI = map[string]struct{}{
 	"managedGetOriginalCallerAddr":             {},
 	"managedGetRelayerAddr":                    {},
 	"managedMultiTransferESDTNFTExecuteByUser": {},
+	"managedDRWASyncMirror":                    {},
+	"managedDRWANativeGovernanceQuery":         {},
 }
 
 var mapBarnardOpcodes = map[string]struct{}{
@@ -45,6 +47,9 @@ var mapBarnardOpcodes = map[string]struct{}{
 	"managedGetESDTTokenType":                      {},
 }
 
+// warmCacheSize is the maximum number of WASM instances kept in the warm cache.
+// Each entry holds a live WASM linear memory allocation; increasing this value
+// raises memory usage proportionally. Tune carefully on validator nodes.
 const warmCacheSize = 100
 
 type runtimeContext struct {
@@ -144,6 +149,7 @@ func (context *runtimeContext) GetVMExecutor() executor.Executor {
 // ReplaceVMExecutor force-replaces the current executor.
 // Do not use in production code, it is only suited for tests! The executor should normally be immutable, once initialized.
 func (context *runtimeContext) ReplaceVMExecutor(vmExecutor executor.Executor) {
+	logRuntime.Warn("ReplaceVMExecutor called - this should only be used in tests")
 	context.vmExecutor = vmExecutor
 }
 
@@ -870,7 +876,10 @@ func (context *runtimeContext) ValidateInstances() error {
 }
 
 func (context *runtimeContext) checkNumRunningInstances() error {
-	_, cold := context.iTracker.NumRunningInstances()
+	warm, cold := context.iTracker.NumRunningInstances()
+	if warm > 0 {
+		return fmt.Errorf("potentially leaked warm instances")
+	}
 	if cold > 0 {
 		return fmt.Errorf("potentially leaked cold instances")
 	}

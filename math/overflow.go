@@ -42,7 +42,7 @@ func SubUint64(a, b uint64) uint64 {
 func MulUint64(a, b uint64) uint64 {
 	res, err := MulUint64WithErr(a, b)
 	if err != nil {
-		log.Trace("MulUint64 overflow", "a", a, "b", b)
+		log.Error("MulUint64 overflow", "a", a, "b", b)
 		return builtinMath.MaxUint64
 	}
 
