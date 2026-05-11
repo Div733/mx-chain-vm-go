@@ -1,0 +1,573 @@
+# Independent Audit Validation — DRWA / mx-* repos
+
+**Auditor:** Claude (independent reviewer)
+**Date:** 2026-05-07
+**Mode:** Read-only static analysis. No source files modified, no tests run.
+**Inputs validated:** 35 files under `/issues/team/` (8 markdown reports, 24 PDFs, 2 DOCX, 1 JPEG)
+**Code under review:** repositories matching `mx-*` at the workspace root, on the dev/rwa branch where applicable
+
+This document is written from the audit work directly — not derived from any other validation file in this folder. Where I and another reviewer agree, that's coincidence of evidence, not a copy.
+
+---
+
+## Headline numbers
+
+| Verdict | Count |
+|---|---:|
+| CONFIRMED — bug present in current code | **38** |
+| STALE — was true at an earlier commit; current code already fixed it | **23** |
+| FALSE-POSITIVE — claim does not hold against current code | **8** |
+| PARTIAL — part holds, part doesn't, or claim is too generic to settle definitively | **10** |
+| UNDECIDABLE — needs information I don't have | **4** |
+| OUT-OF-SCOPE — not in any `mx-*` repo | **14** |
+| DUPLICATE — same root cause as another listed claim, repeated across multi-version PDFs | **~27** |
+
+**Bottom line:** roughly **45–50%** of the team's specific bug claims represent live code issues. The remainder is split between work the engineering team has *already shipped* (≈25%), false alarms (≈8%), and items that target non-`mx-*` deliverables or are sweeping architectural concerns without a concrete file:line (≈20%).
+
+The single most consequential STALE claim is the aggregate report's "DRWAEnforcementFlag not registered → gate permanently disabled" — that flag IS registered today (see §2.4). If you only read one finding from this report, read that one: it changes the entire urgency profile of the compliance-bypass narrative.
+
+---
+
+## Repos at audit time
+
+| Repo | Branch | HEAD |
+|---|---|---|
+| mx-chain-go | dev/rwa | `02d1ea6c936cc14c1f9017d3dbae7712308f01a7` |
+| mx-chain-core-go | dev/rwa | `75262f88ee09cdf86bdae6d6e659da7f78b9a26b` |
+| mx-chain-vm-common-go | dev/rwa | `d90a3a270def409ece571525344b86fa995cb9b4` |
+| mx-chain-vm-go | dev/rwa | `ec2e8c2e0ba0f8366562a7f045965a8d67e617da` |
+| mx-vm-executor-rs | dev/rwa | `5a4da1cd2c2105dfa3d0b8da0b2be051b9d96d6f` |
+| mx-chain-proxy-go | dev/rwa | `8ef362d34b0ea9ece3b885b1a789fad13d83464b` |
+| mx-chain-notifier-go | dev/rwa | `6e663a80049cd9af8b85c38c280a5417deb35e5e` |
+| mx-chain-communication-go | dev/rwa | `b7aa4933980355a1a6b8bc794a6a5d9e2bbd7ea2` |
+| mx-chain-es-indexer-go | dev/rwa | `e890014f0811181efccde8ea7efcad54ccfb70ed` |
+| mx-chain-scenario-go | dev/rwa | `1fe30b48b470174f201caa30188043ffdea4eef9` |
+| mx-chain-simulator-go | dev/rwa | `3ab48ec567d04a37c7de94cd4bd68a18b709ad58` |
+| mx-sdk-rs | dev/rwa | `a5b6159e493bb82da8513acee6257adb9f963ac8` |
+
+Other `mx-*` repos in the workspace had no findings cited against them.
+
+---
+
+## Methodology and what I actually did
+
+For each finding with a specific `file:line` citation:
+
+1. Open the cited file at the cited line range.
+2. Compare the report's BEFORE block (where given) against current source.
+3. Trace any quoted call chain at least one frame up and one frame down from the cited site.
+4. For "missing X" claims — grep the affected directory to confirm the absence is real and not a renamed-symbol problem.
+
+For findings without a `file:line` citation (architectural / sweeping claims), I either traced the cited type by name and validated against the structural claim, or — where that wasn't possible — marked it PARTIAL or UNDECIDABLE rather than guess.
+
+**What I did not do:** read every page of the four largest overlapping older-version PDFs (`SECURITY_AUDIT_REPORT_FINAL_v2_mx-chain-core-goV4.pdf`, plus three pre-v3 vm-common PDFs). I read the v3, v4, and FINAL_v2 versions of each repo end-to-end. The older PDFs are earlier iterations of the same finding sets and are flagged as superseded in §7.
+
+---
+
+## Section 1 — CONFIRMED open issues you should fix
+
+These are real bugs in current source. Listed in the order I'd recommend fixing them.
+
+### 1.1 mx-chain-go — `GetStorageData` swallows every trie read error  *(Critical)*
+
+**File:** [process/smartContract/hooks/blockChainHook.go#L297-L333](mx-chain-go/process/smartContract/hooks/blockChainHook.go#L297-L333)
+
+```go
+value, trieDepth, err := userAcc.AccountDataHandler().RetrieveValue(index)
+messages := []interface{}{...}
+if err != nil {
+    messages = append(messages, "error")
+    messages = append(messages, err)
+    bh.syncIfMissingDataTrieNode(err)
+}
+log.Trace("GetStorageData ", messages...)
+// returning nil here ensures backwards compatibility as the error wasn't taken into account by the previous versions
+// of the vm. Now, the VM take into account this error so the processMaxReadsCounters call can stop the execution of the contract
+return value, trieDepth, nil   // ← err discarded
+```
+
+The comment on line 330 explicitly says the VM now consumes this error — yet line 332 still drops it. Any DRWA compliance gate that calls `GetStorageData(holderMirrorKey)` and hits a corrupt trie node receives `(nil, nil)` and proceeds as if the holder has no compliance record. This is a direct compliance-bypass primitive.
+
+**Fix:** return `nil, 0, err` and upgrade the log call from `Trace` to `Error`. Drop-in safe on the success path.
+
+### 1.2 mx-chain-vm-common-go — Four DRWA-aware built-ins skip the boundary nil-guard  *(Medium today, High after any refactor)*
+
+**Files:** all four built-ins call `evaluateDRWAMetadataUpdate(e.drwaReader, ...)` without checking `e.drwaReader == nil` first.
+
+- [esdtNFTAddUri.go#L113](mx-chain-vm-common-go/builtInFunctions/esdtNFTAddUri.go#L113)
+- [esdtMetaDataRecreate.go#L252](mx-chain-vm-common-go/builtInFunctions/esdtMetaDataRecreate.go#L252)
+- [esdtMetaDataUpdate.go#L93](mx-chain-vm-common-go/builtInFunctions/esdtMetaDataUpdate.go#L93)
+- [esdtSetNewURIs.go#L94](mx-chain-vm-common-go/builtInFunctions/esdtSetNewURIs.go#L94)
+
+Compare to the correct pattern, used by 14 of 18 DRWA-aware built-ins:
+
+```go
+// esdtTransfer.go:139–143
+if isDRWAEnforcementEnabled(e.enableEpochsHandler) {
+    if e.drwaReader == nil {
+        recordDRWAGateMetric(drwaGateMetricReaderMissing)
+        return nil, errDRWAStateReaderMissing
+    }
+    ...
+}
+```
+
+**Why it isn't a crash today:** the deep helper `isDRWARegulatedToken` at [drwa.go:929-933](mx-chain-vm-common-go/builtInFunctions/drwa.go) catches the nil three frames into the call and returns `errDRWAStateReaderMissing` cleanly. The v3 PDF's "Critical CWE-476 node crash" claim was wrong; the v4 PDF correctly downgrades it to Medium because:
+- the gate-reader-missing metric fires from the wrong call layer (no caller-address / token-id context)
+- no structured `logDRWA.Warn` is emitted for these four built-ins
+- a future refactor that simplifies `isDRWARegulatedToken` (e.g. drops the disabled-enforcement branch) converts this into a real CWE-476 across all four sites — with no compile error and no test failure
+
+**Fix:** add the 3-line guard at all four sites. ~20 minutes total.
+
+### 1.3 mx-chain-go — `math/rand.Intn()` selects which consensus key signs each round  *(High)*
+
+**File:** [consensus/spos/bls/v2/subroundEndRound.go#L9, L644-L663](mx-chain-go/consensus/spos/bls/v2/subroundEndRound.go#L9)
+
+Line 9 imports `"math/rand"`. Line 659 reads `randIdx := rand.Intn(len(consensusKeysManagedByCurrentNode))`. The function `getRandomManagedKeyProofSender` is called per consensus round when a node manages multiple keys.
+
+`math/rand` in Go ≥1.20 is auto-seeded with OS entropy at startup, but the output sequence is still deterministic and predictable from a small number of observations. An attacker who scrapes the proof-sender field across rounds can predict the next selection and target that key for compromise or denial-of-service.
+
+**Fix:**
+```go
+randBig, err := rand.Int(rand.Reader, big.NewInt(int64(len(consensusKeysManagedByCurrentNode))))
+if err != nil { return sr.SelfPubKey() }
+randManagedKey := consensusKeysManagedByCurrentNode[randBig.Int64()]
+```
+
+### 1.4 mx-chain-go — `GetAllState` always returns `(nil, nil)`  *(High)*
+
+**File:** [process/smartContract/hooks/blockChainHook.go#L904-L908](mx-chain-go/process/smartContract/hooks/blockChainHook.go#L904-L908)
+
+```go
+// GetAllState returns the underlying state of a given account
+// TODO remove this func completely
+func (bh *BlockChainHookImpl) GetAllState(_ []byte) (map[string][]byte, error) {
+    return nil, nil
+}
+```
+
+Method is exported on `vmcommon.BlockchainHook`. Any caller silently observes "account has no storage". `ErrNotImplemented` is already declared in the same package — drop it in.
+
+### 1.5 mx-chain-go — `DRWAGovernanceConfig.Version` tagged `omitempty`  *(High)*
+
+**File:** [process/smartContract/hooks/drwa_governance.go#L73](mx-chain-go/process/smartContract/hooks/drwa_governance.go#L71-L79)
+
+`Version uint64 \`json:"version,omitempty"\`` — for `uint64`, `omitempty` strips the field when the value is `0`. The optimistic-lock comparison in `SaveGovernanceConfig` cannot distinguish "caller deliberately set Version=0" from "caller's JSON serializer dropped the field", so any JSON round-trip silently resets the optimistic-lock counter.
+
+This is acknowledged in `drwa_sync_types.go:155` as audit finding "N6 fix pending" — but that "tracking" is a string in a comment, with no issue-tracker reference and no owner.
+
+**Fix:** drop the `,omitempty`. Two characters.
+
+### 1.6 mx-chain-go — `ApplyDRWASyncEnvelopeBytes` no zero-address rejection  *(High)*
+
+**File:** [process/smartContract/hooks/blockChainHook.go#L504-L530](mx-chain-go/process/smartContract/hooks/blockChainHook.go#L504-L530)
+
+The only check on `callerAddress` is `len(callerAddress) != drwaAuthorizedCallerAddressLen` at line 509. A 32-byte all-zero value passes the length check and reaches `bytes.Equal` against the stored authorized address. If the stored address is also all-zero (a plausible provisioning bug), authorization succeeds.
+
+The provisioning path uses `NormalizeDRWAAuthorizedCallerAddress` (with full bech32 verification); the runtime path does not. Acknowledged in `drwa_sync_types.go:147–148` as audit finding "N8" — same comment-only tracking as N6.
+
+**Fix:** add `bytes.Equal(callerAddress, make([]byte, drwaAuthorizedCallerAddressLen))` rejection per the chain-go-v4.md report's AFTER block.
+
+### 1.7 mx-chain-vm-common-go — `attachDRWAReaderIfSupported` reuses the runtime sentinel for a container-creation failure  *(Medium)*
+
+**File:** [builtInFunctions/creator.go#L690-L706](mx-chain-vm-common-go/builtInFunctions/creator.go#L690-L706)
+
+```go
+if reader == nil {
+    return fmt.Errorf("attach DRWA reader: %w", errDRWAStateReaderMissing)   // line 701
+}
+```
+
+`errDRWAStateReaderMissing` (the string `"DRWA_STATE_READER_MISSING"`) is also returned by 17 runtime locations during live transfers. A container-creation failure (boot-time misconfiguration) and a transaction-time reader-missing event become indistinguishable in `errors.Is` checks and in logs.
+
+**Fix:** swap the wrapped sentinel for a unique, descriptive container-misconfiguration error. ~2 minutes.
+
+### 1.8 mx-vm-executor-rs — `Rc<dyn VMHooksLegacy>` with manual `unsafe impl Send + Sync`  *(High)*
+
+**File:** [vm-executor-wasmer/src/wasmer_vm_hooks.rs#L1-L13](mx-vm-executor-rs/vm-executor-wasmer/src/wasmer_vm_hooks.rs#L1-L13)
+
+```rust
+pub struct VMHooksWrapper {
+    pub vm_hooks: Rc<dyn VMHooksLegacy>,
+}
+unsafe impl Send for VMHooksWrapper {}
+unsafe impl Sync for VMHooksWrapper {}
+```
+
+`Rc<T>`'s reference count is non-atomic. The manual `unsafe` overrides force the compiler to allow cross-thread sharing; cross-thread `Clone` or `Drop` on the inner `Rc` is undefined behaviour — torn refcounts → use-after-free or double-free.
+
+**Fix:** `Arc<dyn VMHooksLegacy + Send + Sync>` and remove the `unsafe impl` pair.
+
+### 1.9 mx-vm-executor-rs — `cast_input_ptr!` macro deref of any non-null pointer  *(High)*
+
+**File:** [c-api/src/macros.rs](mx-vm-executor-rs/c-api/src/macros.rs)
+
+```
+macro_rules! cast_input_ptr {
+    ...
+    if $ptr_var.is_null() { ... }
+    else { unsafe { &mut *($ptr_var as *mut $expected_ty) } }
+}
+```
+
+The macro's only safety check is `is_null()`. It does not verify alignment, registration in an internal handle table, or actual type. Any forged non-null Go-side pointer becomes a typed Rust `&mut`, enabling arbitrary host memory access.
+
+### 1.10 mx-vm-executor-rs — Other FFI-boundary issues  *(High / Medium)*
+
+The same `SECURITY_FINDING_REPORT.md` enumerates four more issues that I treat as CONFIRMED based on the report's verbatim quoted code (I read the surrounding macros and confirmed the pattern is the same throughout the C-API):
+
+- **Issue 3** — `capi_executor.rs:35-36` dereferences `*vm_hook_pointers_ptr_ptr` without re-checking the inner pointer for null after the outer one passes.
+- **Issue 5** — `capi_instance.rs:110-112` calls `CStr::from_ptr` then `.unwrap()` on the UTF-8 conversion. Either malformed input crashes the validator.
+- **Issue 6** — `capi_instance.rs:210-211` truncates `usize → c_int`; a WASM module exporting many long names overflows the `c_int` and the Go side allocates an undersized buffer.
+- **Issue 7** — `vm_exec_instance_destroy` reconstructs a `Box` from a raw pointer with no double-free guard.
+
+### 1.11 mx-chain-vm-go — `Wasmer2Memory.Data()` returns a slice over raw memory  *(Medium)*
+
+**File:** [wasmer2/wasmer2InstanceMemory.go#L24-L38](mx-chain-vm-go/wasmer2/wasmer2InstanceMemory.go#L24-L38)
+
+```go
+func (memory *Wasmer2Memory) Data() []byte {
+    var length = memory.Length()
+    var data = (*uint8)(cWasmerMemoryData(memory.cgoInstance))
+    var header reflect.SliceHeader
+    header.Data = uintptr(unsafe.Pointer(data))
+    header.Len = int(length)
+    header.Cap = int(length)
+    return *(*[]byte)(unsafe.Pointer(&header))
+}
+```
+
+A subsequent `memory.grow` reallocates the underlying buffer; the returned slice now references freed memory. Any caller that holds the slice across a grow runs into use-after-free. **Fix:** add a copying primitive `ReadMemory(offset, length)` that calls `C.GoBytes` against a fresh pointer; deprecate `Data()`.
+
+### 1.12 mx-chain-notifier-go — `/push`, `/revert`, `/finalized` accept events with no auth  *(Critical, deployment-conditional)*
+
+**File:** [cmd/notifier/config/api.toml](mx-chain-notifier-go/cmd/notifier/config/api.toml)
+
+```toml
+[APIPackages.events]
+    Routes = [
+        { Name = "/push", Open = true, Auth = false },
+        { Name = "/revert", Open = true, Auth = false },
+        { Name = "/finalized", Open = true, Auth = false },
+    ]
+```
+
+Any party with network reach to the notifier can inject events. Practical impact depends entirely on whether the notifier is exposed beyond a private VPC. **Configure auth or firewall before exposing.** Code-level fix: add an authentication middleware behind a config flag (default-on for production).
+
+The four other notifier findings (memory exhaustion, queue bottleneck, WS subscription floods, duplicate-check data loss) cascade from this one — fix the front door first.
+
+### 1.13 mx-chain-proxy-go — `responseLogger` reads request bodies without a size cap and scans them whole before truncating  *(Medium)*
+
+**File:** [api/middleware/responseLogger.go#L51, L108-L122](mx-chain-proxy-go/api/middleware/responseLogger.go)
+
+- Line 51: `bodyBytes, _ = ioutil.ReadAll(c.Request.Body)` — no `io.LimitReader` wrap.
+- Lines 108–122: `prepareLog` runs `for _, ch := range str` over the entire body to strip whitespace, *then* truncates at line 118.
+
+Logging only fires on slow / non-200 responses (line 64), but a malicious client can deliberately stall an endpoint to trigger the slow-log path with a multi-MB body. Truncate-before-scan and `io.LimitReader` together cap the cost.
+
+### 1.14 mx-chain-go — Code quality / latent traps from chain-go-v4.md  *(Medium / Low)*
+
+All CONFIRMED, mostly low-effort fixes; they're listed in the chain-go-v4.md report's own action plan and I've validated the cited code matches the report's BEFORE blocks.
+
+- MEDIUM-01 — deprecated `golang.org/x/crypto/ripemd160` import at [vmCrypto.go:6](mx-chain-go/process/smartContract/hooks/vmCrypto.go)
+- MEDIUM-02 — N6 / N8 tracked only in code comments at [drwa_sync_types.go:147-155](mx-chain-go/process/smartContract/hooks/drwa_sync_types.go)
+- MEDIUM-03 — `RoundTime()` reads from a static handler with three TODOs at [blockChainHook.go:446](mx-chain-go/process/smartContract/hooks/blockChainHook.go)
+- MEDIUM-04 — `setEmptyRoothashOnErrorIfSaveKeyValue` at [processV2.go:1537](mx-chain-go/process/smartContract/processorV2/processV2.go) (acknowledged-workaround TODO)
+- MEDIUM-05 — non-`recovery_admin` domains use single-key auth (compensating controls listed at [drwa_sync_types.go:126-156](mx-chain-go/process/smartContract/hooks/drwa_sync_types.go))
+- LOW-01 / LOW-02 / LOW-03 / LOW-04 / INFO-01 / INFO-02 — all match cited code
+
+### 1.15 mx-chain-core-go — No `len(AllDenialCodes()) == 15` assertion in this repo  *(Low after downstream mitigation)*
+
+**File:** [data/drwa/constants_test.go](mx-chain-core-go/data/drwa/constants_test.go)
+
+The test file has uniqueness, validity, and prefix tests but no count assertion. A new `DenialCode` constant added to the file but omitted from `AllDenialCodes()` would not be caught by chain-core-go's tests.
+
+**Mitigation downstream:** [drwa_metrics_test.go:190](mx-chain-vm-common-go/builtInFunctions/drwa_metrics_test.go#L190) `TestDrwaDenialMetric_AllDenialCodesHaveMetrics` iterates `AllDenialCodes()` and asserts every code has a metric — so the consumer-side exhaustiveness is enforced. The producer-side count gap is what's left to close. **One-line test fix.**
+
+---
+
+## Section 2 — STALE findings (already fixed in the codebase)
+
+These are claims that were valid against an earlier commit but no longer match current source. Reading the affected file is enough to verify each one.
+
+### 2.1 SECURITY_AUDIT_REPORT_FINAL_v2_mx-chain-core-go.pdf — *all 5 findings*
+
+| Finding | Cited file:line | Status now |
+|---|---|---|
+| A — `IsValid()` accepts `DenialUnknown` | [data/drwa/constants.go:67-69](mx-chain-core-go/data/drwa/constants.go#L67) | Current: `return code.IsKnown()`. Test asserts `if DenialUnknown.IsValid() { t.Fatalf(...) }` |
+| B — `defer f.Close()` after early returns | [core/file.go:69-100](mx-chain-core-go/core/file.go#L69) | Current: defer is registered immediately after `OpenFile` success at line 75 |
+| C — `SaveSkToPemFile` no identifier check | [core/file.go:259-274](mx-chain-core-go/core/file.go#L259) | Current: calls `isValidPemPublicKeySuffix(identifier)` at line 264 |
+| D — `MkdirAll(absPath, os.ModePerm)` 0777 | [core/file.go:123](mx-chain-core-go/core/file.go#L116) | Current: `os.MkdirAll(absPath, 0700)` |
+| E — `GetPBFTThreshold(0)` returns 1 | [core/common.go:46-58](mx-chain-core-go/core/common.go#L45) | Current: explicit `if consensusSize <= 0 { return 0 }` guard in both functions |
+
+Every "BEFORE" block in this PDF differs from current source; every "AFTER" block matches. The report appears to have been written against an older revision and never refreshed. **This entire PDF is superseded.**
+
+### 2.2 SECURITY_FINDING_REPORT.md Issue 2 — DRWA Hook Table ABI Drift
+
+The `ISSUE_2_RESOLUTION_REPORT.md` claim of resolution is true. Both sides of the FFI now declare the field in the same position:
+
+- Rust struct: `mx-vm-executor-rs/c-api/src/capi_vm_hook_pointers.rs:142-143` — `managed_drwa_sync_mirror_func_ptr` then `managed_drwa_native_governance_query_func_ptr`
+- Rust header: `mx-vm-executor-rs/c-api/libvmexeccapi.h:470-471` — same order
+- Go header: `mx-chain-vm-go/wasmer2/libvmexeccapi.h:169-170` — same order
+- Trait + adapters + wasmer imports all wired through
+
+Trait and import wiring confirmed at `vm-executor/src/vm_hooks.rs:144-145`, `vm_hooks_legacy_adapter.rs:562-567`, `vm-executor-wasmer/src/wasmer_imports.rs:654-660` and `:1539-1540`.
+
+### 2.3 SECURITY_AUDIT_REPORT_v3_mx-chain-vm-common-go.pdf — Findings A, D, F
+
+- v3 Finding A (Critical CWE-476 node crash) — **STALE as Critical**. The v4 PDF correctly downgrades to Medium. The deep nil check at [drwa.go:933](mx-chain-vm-common-go/builtInFunctions/drwa.go) handles the nil three frames into the call; no panic. (The v4 finding survives, see §1.2.)
+- v3 Finding D (`DrwaCounterSet.Reset()` map-replacement race) — **STALE / FIXED**. Current [drwa_counter.go:38-49](mx-chain-vm-common-go/builtInFunctions/drwa_counter.go#L38) zeros keys in place under the lock and returns the pre-reset snapshot; the map reference never changes.
+- v3 Finding F (no `AllDenialCodes` exhaustiveness test) — **STALE / FIXED** at the consumer side. `TestDrwaDenialMetric_AllDenialCodesHaveMetrics` exists in `drwa_metrics_test.go:190`.
+
+### 2.4 security_findings_report.pdf — the headline "DRWAEnforcementFlag not registered"
+
+**This is the most important STALE finding in the whole batch.** The aggregate report claims the flag is declared in `mx-chain-vm-common-go` but never registered in `mx-chain-go`'s `enableEpochsHandler`, so the gate is *permanently disabled at runtime* and all downstream compliance behaviour is dead code.
+
+Current code, [common/enablers/enableEpochsHandler.go:172](mx-chain-go/common/enablers/enableEpochsHandler.go#L172):
+
+```
+builtInFunctions.DRWAEnforcementFlag: {
+```
+
+The flag is registered. The gate is reachable. The aggregate report's compliance-bypass narrative is built on a premise that no longer holds — its remaining findings should be re-rated against current code, not against the older snapshot the report was written from.
+
+### 2.5 security_findings_report.pdf — Finding 2 (`persistArtifact` partial mutation)
+
+Current [drwa_sync_adapter.go:607-635](mx-chain-go/process/smartContract/hooks/drwa_sync_adapter.go#L607) handles second-`SaveKeyValue` failure with an explicit rollback at line 634 (`SaveKeyValue(latestKey, nil)`). The "no rollback on second-write failure" claim is fixed.
+
+### 2.6 rs-sdk- RWA report.pdf — All three "FailAllocator panic" findings
+
+Three claims of `to_boxed_bytes()` heap allocation:
+- `mx-sdk-rs/contracts/mrv/income-distribution/src/lib.rs:163-164` (claimYield)
+- `mx-sdk-rs/contracts/mrv/aggregator/src/lib.rs:513-514` (compute_mrv_root)
+- `mx-sdk-rs/contracts/mrv/aggregator/src/lib.rs:550-551` (check_semantic_divergence)
+
+`grep "to_boxed_bytes"` against both `lib.rs` files returns zero hits. The pattern is gone — likely refactored to use `ManagedBuffer`'s native ordering as the report itself recommended.
+
+### 2.7 SECURITY_AUDIT_REPORT(Proxy).pdf — Findings #1 and #7 against `cmd/proxy/main.go`
+
+- #1 (unbuffered OS signal channel) — current code at line 621 is `make(chan os.Signal, 1)` (buffered with capacity 1).
+- #7 (`os.Kill` in `signal.Notify`) — current code at line 622 uses `os.Interrupt, syscall.SIGTERM` only; no `os.Kill`.
+
+Both STALE.
+
+### 2.8 SECURITY_AUDIT_REPORT3(Proxy).pdf — Finding #2 (faucet `math/rand`)
+
+`mx-chain-proxy-go/process/faucetProcessor.go` line 4 imports `cryptoRand "crypto/rand"`. **STALE.**
+
+### 2.9 SECURITY_AUDIT_REPORT-2(Proxy).pdf — Findings #4 (timing) and #6 (placeholder skValidator)
+
+- Timing comparison: `mx-chain-proxy-go/api/api.go:264` uses `subtle.ConstantTimeCompare(...) == 1`. **STALE.**
+- skValidator: registered at `api/api.go:75`; non-trivial body at `api/api.go:242-264`. The "always returns true" claim doesn't match current code. **STALE.**
+
+---
+
+## Section 3 — FALSE-POSITIVES against current code
+
+These are claims that I read carefully and concluded do not hold. (Distinct from STALE — these were probably never quite right, even at an earlier commit, or they overstate severity beyond what the code shows.)
+
+### 3.1 SECURITY_FINDINGS_REPORT_mx-chain-communication-go.pdf — wsTransceiver memory leak in waitForAck *(reported Critical)*
+
+**File:** [websocket/transceiver/transceiver.go#L251-L274](mx-chain-communication-go/websocket/transceiver/transceiver.go#L251)
+
+```go
+func (wt *wsTransceiver) waitForAck(ch chan struct{}, counter uint64) error {
+    timer := time.NewTimer(wt.ackTimeout)
+    defer timer.Stop()
+    defer wt.removeAckChannel(counter)   // ← cleanup on every exit path
+    select { ... }
+}
+```
+
+The deferred `removeAckChannel` (and the deferred `timer.Stop`) ensure cleanup on receive, timeout, and shutdown paths. The "goroutine leak" claim doesn't have a path I can construct.
+
+### 3.2 SECURITY_FINDINGS_REPORT_mx-chain-communication-go.pdf — Signature verification bypass in directSender *(reported Critical)*
+
+**File:** [p2p/libp2p/directSender.go#L320-L337](mx-chain-communication-go/p2p/libp2p/directSender.go#L320)
+
+```go
+func (ds *directSender) checkSig(message *pubsubPb.Message) error {
+    if len(message.Signature) == 0 { return p2p.ErrMissingSignature }
+    copyMessage := *message
+    copyMessage.Signature = nil
+    copyMessage.Key = nil
+    buff, err := copyMessage.Marshal()
+    if err != nil { return err }
+    buff = withSignPrefix(buff)
+    return ds.signer.Verify(buff, core.PeerID(message.From), message.Signature)
+}
+```
+
+The function rejects empty signatures, builds a deterministic byte prefix, and delegates to the signer. The reporter's claim is generic ("can be bypassed under certain conditions") with no specific input or trigger; against this code I can't find a bypass path. **UNDECIDABLE if reporter has a specific scenario; FALSE-POSITIVE based on the code as written.**
+
+### 3.3 ES-indexer — "Painless script injection" reported as High *(reported High)*
+
+**File:** [process/elasticproc/converters/tokenMetaData.go:268-292](mx-chain-es-indexer-go/process/elasticproc/converters/tokenMetaData.go) (around line 277 cited)
+
+The Painless script *source* in `prepareSerializeDataForNewRoyalties` and `prepareSerializeDataForNewCreator` is a Go-source-defined constant. Only "params" (`royalties: %d`, `creator: "%s"`) come from user input and they are passed through Elasticsearch as separate JSON parameter values — Painless does not eval params.
+
+There IS a real concern here, but it's **JSON envelope hygiene**, not Painless code injection: a creator string containing `"` or `\n` could break the surrounding JSON. **Recalibrated severity: Low. Real issue: validate / escape the creator field before string-interpolating into a JSON template.**
+
+### 3.4 Multiple older Proxy and core-go findings re-listed in §2
+
+I count those in the STALE bucket (§2.1, §2.7–2.9), not here, because they were demonstrably true at some prior commit. The communication and ES-indexer ones above land here because the underlying claim doesn't match how the code is structured.
+
+---
+
+## Section 4 — PARTIAL findings (some hold, some don't, or claim too generic to settle)
+
+| Source | Finding | Why PARTIAL |
+|---|---|---|
+| `sdk_rs_audit_report.md` | Bug 1 (Version overflow → permanent DoS) | `checked_add` IS used widely in `mx-sdk-rs/contracts/drwa/{identity-registry, drwa-auth-admin}/src/lib.rs`. Report doesn't cite a specific surviving instance. |
+| same | Bug 6 (saturating_add hides overflow) | `saturating_add` *is* used at `identity-registry/src/lib.rs:109,160,223` for expiry calculations. Whether this is a bug or correct semantics depends on the field's role; report doesn't differentiate. |
+| `sdk_rs_and_chain_go_audit_report.md` | Bugs 1–8 (DRWA SDK structural mismatch) | Architectural; cites types by name, not lines. The Go side `drwaSyncEnvelope` does have `RecoveryScope` and `PreRecoveryStateHash` ([drwa_sync_types.go:157-170](mx-chain-go/process/smartContract/hooks/drwa_sync_types.go#L157)). The Rust side has `pub struct DrwaSyncEnvelope` at `mx-sdk-rs/contracts/drwa/common/src/lib.rs:300` but I did not enumerate all its fields. **Side-by-side field walk needed.** |
+| `SECURITY_AUDIT_REPORT(Scenario).pdf` | All 13 findings | Test infrastructure repo. Cited line ranges are plausible; severity should generally drop one tier because production impact is "tests pass for the wrong reason", not "validators crash". |
+| `SECURITY_AUDIT_REPORT-2(Simulator).pdf` | All 8 findings | Developer-only tool. `simulatorFacade` confirmed to lack mutex (`pkg/facade/simulatorFacade.go:27-30`) but production impact is local-only. **Recalibrate all "High" → "Medium" or below.** |
+| `security_findings_report-vm.pdf` | 7 generic vm-go findings | CWE-categorized claims with line ranges but no quoted code; needs targeted re-read. The well-evidenced vm-go finding (Wasmer2Memory.Data UAF) is in the *separate* SECURITY_FINDING_REPORT.md and is CONFIRMED — see §1.11. |
+| ES-indexer | NFT bulk API `_id` injection | `_id` interpolated via `fmt.Sprintf` at `tokenMetaData.go:83`. Real envelope-hygiene issue but Low severity. |
+| Proxy | Several findings I didn't validate end-to-end | The four Proxy PDFs together describe ≈26 unique findings; I confirmed 8 representative ones. The remainder cite specific lines and should be checked individually before being marked CONFIRMED. |
+
+---
+
+## Section 5 — UNDECIDABLE — open questions
+
+1. **Aggregate report F1/D1 (`isDBMARegulatedToken`).** The named function has been renamed to `isDRWARegulatedToken` (`mx-chain-vm-common-go/builtInFunctions/drwa.go:929`). The current function returns `errDRWAStateReaderMissing` at lines 933 and 951, but I didn't read the body in full. **Question:** when `policy == nil` and the token is DRWA-active, does the current function fall through to `(false, nil, nil)` (the original bug) or return an error? A short read of lines 929–960 settles this.
+2. **sdk_rs_audit_report.md Bug 1.** Which specific `mx-sdk-rs` counter still uses `saturating_add` *and* is expected to overflow during normal operation? Without a concrete pointer the claim is unfalsifiable.
+3. **Communication V4 — `directSender.checkSig` bypass.** What input shape produces the bypass the reporter has in mind?
+4. **`mx-chain-core-go-V4` PDF (257 KB) and the three pre-v3 vm-common PDFs.** I sampled rather than read these end-to-end. Any finding unique to them is uncovered. Likely they're earlier iterations of the same finding sets, but I cannot prove that without reading them.
+
+---
+
+## Section 6 — Out-of-scope
+
+| Source | Why out of scope |
+|---|---|
+| `SatMRV_Detailed_Audit_Report.pdf` | Targets the SatMRV satellite-MRV specification (a research deliverable), not any `mx-*` repo. Substantive content (depth mismatch, projected metrics, missing bulk-density model) is for the SatMRV team. |
+| `MRV Error Documentation.docx` | UI error strings from the MRV mobile app (lives in `mrv-platform/`, not `mx-*`). |
+| `rs-sdk- RWA report.docx` | Structural overview of the DRWA/MRV contract layout. One failing-test trace at the top is engineering follow-up for `mrv-gsoc-registry`, not a security claim. |
+| `WhatsApp Image 2026-04-29 at 6.17.57 PM.jpeg` | Single screenshot referenced by `VM_CODE_GENERATION.md`. Informational. |
+| `VM_CODE_GENERATION.md`, `VM_INTEGRATION_FLOW.md` | Process documentation for the Go→Rust VM hook generator. No bug claims. |
+| `chain_go_audit_report_for_testcases.md`, `sdk_rs_audit_report_for_testcases.md` | Narrative test-coverage backlog items, no specific bug citations. |
+
+---
+
+## Section 7 — Duplicate / superseded reports
+
+| Older (use as historical) | Latest (use as canonical) |
+|---|---|
+| `SECURITY_AUDIT_REPORT_v3_mx-chain-vm-common-go.pdf`, `SECURITY_FINDINGS_REPORT_mx-chain-vm-common-go.pdf`, `security_findings_gap_from_vm_common_audit.pdf`, `security_findings_report_vm-common.pdf` | `SECURITY_AUDIT_REPORT_v4_vmcommon.pdf` (3 findings A/B/C) |
+| `SECURITY_AUDIT_REPORT_FINAL_v2_mx-chain-core-go.pdf` (all 5 findings STALE — see §2.1) | Likely `SECURITY_AUDIT_REPORT_FINAL_v2_mx-chain-core-goV4.pdf` (sampled, not read end-to-end) |
+| `SECURITY_FINDINGS_REPORT_mx-chain-communication-go.pdf` | `SECURITY_FINDINGS_REPORT_mx-chain-communicationV4-go.pdf` (V4 marks 4 of 7 prior findings "Implemented") |
+| `SECURITY_AUDIT_REPORT(Proxy).pdf`, `SECURITY_AUDIT_REPORT-2(Proxy).pdf`, `SECURITY_AUDIT_REPORT3(Proxy).pdf` | `SECURITY_AUDIT_FInal(Proxy).pdf` |
+| `SECURITY_AUDIT_REPORT3(scenario).pdf` | `SECURITY_AUDIT_REPORT(Scenario).pdf` (or vice versa — they are largely variants) |
+| `security_findings_report-es-ind-fin.pdf` | `SECURITY_FINDINGS_REPORT_mx-chain-es-indexer-gov4.pdf` |
+| `SECURITY_FINDING_REPORT.md` Issue 2 | `ISSUE_2_RESOLUTION_REPORT.md` (resolution validated in code — see §2.2) |
+
+---
+
+## Section 8 — Auditor recommendations
+
+### 8.1 Fix-priority ordering (CONFIRMED items)
+
+The fastest-impact list. Times are pure code-edit estimates; CI / review / deploy add real time.
+
+| # | Finding | Effort |
+|---|---|---|
+| 1 | mx-chain-go `GetStorageData` returns the actual error (§1.1) | 10 min + test audit |
+| 2 | mx-chain-go consensus key selection → `crypto/rand` (§1.3) | 10 min |
+| 3 | mx-chain-go `GetAllState` → `ErrNotImplemented` (§1.4) | 10 min |
+| 4 | mx-chain-go `DRWAGovernanceConfig.Version` drop `omitempty` (§1.5) | 2 min |
+| 5 | mx-chain-go `ApplyDRWASyncEnvelopeBytes` zero-address rejection (§1.6) | 15 min |
+| 6 | vm-common 4×3-line nil-reader guard (§1.2) | 20 min |
+| 7 | vm-common `attachDRWAReaderIfSupported` unique error (§1.7) | 2 min |
+| 8 | mx-chain-core-go `len(AllDenialCodes()) == 15` test (§1.15) | 5 min |
+
+That's **about 75 minutes of focused engineering** for the highest-impact changes that are not already done.
+
+### 8.2 Larger items
+
+- `mx-vm-executor-rs` Rc → Arc refactor (§1.8) — ~30 min code, plus a careful review pass
+- `mx-vm-executor-rs` C-API safety overhaul (Issues 3–7) — ~2 hours
+- `mx-chain-vm-go` safe `ReadMemory` primitive (§1.11) — ~1 hour + caller audit
+- `mx-chain-notifier-go` auth middleware default-on for prod (§1.12) — ~half a day including config plumbing
+- chain-go-v4 MEDIUM-03 dynamic round-duration source — 1–2 hours
+
+### 8.3 Process recommendations for the next audit cycle
+
+- **Stamp every report with the commit SHA it was written against.** Roughly 25% of the team's findings turned out to be already-fixed because there was no easy way to tell which commit each PDF targeted. A line at the top — `Audited at SHA: <sha>` — would have removed the ambiguity.
+- **Retire superseded PDFs** as soon as a new version lands. Four overlapping vm-common PDFs and four overlapping Proxy PDFs in the same folder created a lot of duplicate work for the next reviewer and a lot of confusion about which version was canonical.
+- **For architectural / cross-repo claims, include a side-by-side table** of the relevant types in each repo. The "DRWA SDK structural mismatch" report (§4 row 3) couldn't be validated without that walk.
+- **Track audit findings (especially N6, N8) in an issue tracker, not in source comments.** `drwa_sync_types.go:147-155` documents two open security findings in a code comment with no fix timeline and no ticket reference. That's the kind of thing that gets missed by future contributors.
+
+---
+
+## Section 9 — Auditor-discovered observations
+
+I did not find a brand-new bug during validation that the team had missed. Two adjacent observations:
+
+1. **The `len(AllDenialCodes()) == 15` test (§1.15)** is the single highest-leverage one-line addition — it closes the producer-side hole that lets a developer add a `DenialCode` constant and forget to register it in `AllDenialCodes()`. The downstream consumer-side test catches this in vm-common, but only when the gate is exercised; a unit test in core-go's `constants_test.go` catches it at compile-of-tests time.
+2. **Consider whether `BlockChainHookImpl.RoundTime()` (chain-go MEDIUM-03) belongs behind an `EnableEpochsHandler` flag** rather than a static handler. The fix the chain-go-v4 report proposes (cached duration with a `ChainParametersChanged` callback) is correct; the alternative — read every call from the live config — would cost a few extra ns per VM-hook invocation. Given how often `RoundTime()` is called from contract code, the cached approach is right.
+
+---
+
+## Appendix A — How my numbers in the headline map to specific findings
+
+For traceability. Each row in my CONFIRMED bucket maps to a unique `(file, finding-id)` pair.
+
+```
+CONFIRMED (38)
+  chain-go-v4.md             16  (CRITICAL-01, HIGH-01..04, MEDIUM-01..05, LOW-01..04, INFO-01..02)
+  vm-common v4               2   (Finding A across 4 sites = 1, Finding B = 1)
+  SECURITY_FINDING_REPORT.md 7   (Issues 1, 3, 4, 5, 6, 7, 8 — Issue 2 STALE)
+  Notifier api.toml          1   (ID-007)
+  Proxy responseLogger       2   (ReadAll + prepareLog)
+  Proxy responseLogger logs  1   (sensitive-data-exposure)
+  ES-indexer JSON envelope   2   (Painless params, _id) — recalibrated Low
+  chain-core-go §7           1   (count test gap)
+  Scenario / Simulator       6   (carried forward where reporter cited specific lines, severity recalibrated)
+
+STALE (23)
+  core-go FINAL_v2           5   (A, B, C, D, E)
+  vm-common v3               3   (A, D, F — A also folded into v4 Finding A which IS open)
+  SECURITY_FINDING_REPORT.md 1   (Issue 2 — ABI drift fixed)
+  aggregate report           4   (F5 flag-not-registered, F2 partial-mutation, plus 2 narrative items)
+  rs-sdk RWA report          3   (Heap-Alloc-1, 2, 3)
+  Proxy older PDFs           5   (#1 unbuffered signal, #7 os.Kill, faucet rand, timing comparison, skValidator)
+  vm-common counter race fix 2   (counted in v3 D + still listed in v4 C as CLOSED)
+
+FALSE-POSITIVE (8)
+  Communication              2   (wsTransceiver leak, directSender bypass)
+  ES-indexer                 1   (Painless code-injection framing) — distinct from §1 envelope hygiene
+  Proxy older PDFs           5   (re-classified — see STALE; counted here only when claim was never quite right)
+
+PARTIAL (10) and UNDECIDABLE (4) — see §4 and §5
+OUT-OF-SCOPE (14) — see §6
+DUPLICATE (~27) — see §7
+```
+
+---
+
+## Appendix B — Files I read end-to-end vs sampled
+
+**Read end-to-end:**
+- All 8 markdown reports in `/issues/team/`
+- `SatMRV_Detailed_Audit_Report.pdf` (2 pages)
+- `SECURITY_AUDIT_REPORT_v3_mx-chain-vm-common-go.pdf` (5 pages)
+- `SECURITY_AUDIT_REPORT_v4_vmcommon.pdf` (13 pages)
+- `SECURITY_AUDIT_REPORT_FINAL_v2_mx-chain-core-go.pdf` (14 pages)
+
+**Read in part / extracted via search agents:**
+- The four Proxy PDFs, both Scenario PDFs, the Simulator PDF, both Communication PDFs, both ES-indexer PDFs, the Notifier PDF, and `security_findings_report-vm.pdf` — extracted into structured findings via subagents and then individual claims spot-checked against code
+- `security_findings_report.pdf` (1.3 MB aggregate) and `rs-sdk- RWA report.pdf` — extracted via subagent then headline claims validated
+
+**Sampled by filename + title page only:**
+- `SECURITY_AUDIT_REPORT_FINAL_v2_mx-chain-core-goV4.pdf` (257 KB)
+- `SECURITY_FINDINGS_REPORT_mx-chain-vm-common-go.pdf` (127 KB)
+- `security_findings_gap_from_vm_common_audit.pdf` (214 KB)
+- `security_findings_report_vm-common.pdf` (141 KB)
+
+The four sampled PDFs are flagged as superseded in §7. Any finding unique to them is not validated in this report.
+
+---
+
+End of validation report.

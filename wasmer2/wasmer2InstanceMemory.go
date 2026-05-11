@@ -1,8 +1,8 @@
 package wasmer2
 
 import (
+	"errors"
 	"fmt"
-	"reflect"
 	"unsafe"
 
 	"github.com/multiversx/mx-chain-vm-go/executor"
@@ -22,19 +22,37 @@ func (memory *Wasmer2Memory) Length() uint32 {
 }
 
 // Data returns a slice of bytes over the WebAssembly memory.
-// nolint
+// The returned slice is only valid until the next Grow() call.
+// Callers must not retain the slice across any operation that may grow memory.
+// Use ReadMemory for a safe copy.
+//
+//nolint:govet
 func (memory *Wasmer2Memory) Data() []byte {
-	var length = memory.Length()
-	var data = (*uint8)(cWasmerMemoryData(memory.cgoInstance))
+	length := memory.Length()
+	data := (*uint8)(cWasmerMemoryData(memory.cgoInstance))
+	if data == nil || length == 0 {
+		return []byte{}
+	}
+	return unsafe.Slice(data, length)
+}
 
-	var header reflect.SliceHeader
-	header = *(*reflect.SliceHeader)(unsafe.Pointer(&header))
+// ReadMemory returns a stable copy of the requested memory range.
+// Safe to retain across Grow() calls.
+func (memory *Wasmer2Memory) ReadMemory(offset uint32, length uint32) ([]byte, error) {
+	totalLen := memory.Length()
+	end := uint64(offset) + uint64(length)
+	if end > uint64(totalLen) {
+		return nil, errors.New("memory range out of bounds")
+	}
 
-	header.Data = uintptr(unsafe.Pointer(data))
-	header.Len = int(length)
-	header.Cap = int(length)
+	rawPtr := (*uint8)(cWasmerMemoryData(memory.cgoInstance))
+	if rawPtr == nil {
+		return nil, errors.New("memory data pointer is nil")
+	}
 
-	return *(*[]byte)(unsafe.Pointer(&header))
+	copied := make([]byte, length)
+	copy(copied, unsafe.Slice(rawPtr, totalLen)[offset:end])
+	return copied, nil
 }
 
 // Grow the memory by a number of pages (65kb each).

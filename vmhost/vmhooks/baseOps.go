@@ -115,6 +115,9 @@ const (
 	DeployContract
 )
 
+// one memory page 64KB / 4 as min bytes per arguments
+const maxNumArgumentsFromMemory = 16000000
+
 var logEEI = logger.GetOrCreate("vm/eei")
 
 func getESDTTransferFromInputFailIfWrongIndex(host vmhost.VMHost, index int32) *vmcommon.ESDTTransfer {
@@ -250,10 +253,17 @@ func (context *VMHooksImpl) SignalError(messageOffset executor.MemPtr, messageLe
 	metering := context.GetMeteringContext()
 	metering.StartGasTracing(signalErrorName)
 
-	gasToUse := metering.GasSchedule().BaseOpsAPICost.SignalError
-	gasToUse += metering.GasSchedule().BaseOperationCost.PersistPerByte * uint64(messageLength)
+	gasToUse, err := computeSignalErrorGas(
+		metering.GasSchedule().BaseOpsAPICost.SignalError,
+		metering.GasSchedule().BaseOperationCost.PersistPerByte,
+		messageLength,
+	)
+	if err != nil {
+		context.FailExecution(err)
+		return
+	}
 
-	err := metering.UseGasBounded(gasToUse)
+	err = metering.UseGasBounded(gasToUse)
 	if err != nil && runtime.UseGasBoundedShouldFailExecution() {
 		context.FailExecution(err)
 		return
@@ -486,6 +496,9 @@ func (context *VMHooksImpl) GetESDTTokenData(
 	}
 
 	value := managedType.GetBigIntOrCreate(valueHandle)
+	if esdtData.Value == nil {
+		esdtData.Value = big.NewInt(0)
+	}
 	value.Set(esdtData.Value)
 
 	err = context.MemStore(propertiesOffset, esdtData.Properties)
@@ -1151,8 +1164,16 @@ func TransferESDTNFTExecuteWithTypedArgsWithFailure(
 
 	output := host.Output()
 
-	gasToUse := metering.GasSchedule().BaseOpsAPICost.TransferValue * uint64(len(transfers))
-	err := metering.UseGasBounded(gasToUse)
+	gasToUse, err := computeTransferBatchBaseGas(
+		metering.GasSchedule().BaseOpsAPICost.TransferValue,
+		len(transfers),
+	)
+	if err != nil {
+		FailExecution(host, err)
+		return 1
+	}
+
+	err = metering.UseGasBounded(gasToUse)
 	if err != nil && runtime.UseGasBoundedShouldFailExecution() {
 		FailExecution(host, err)
 		return 1
@@ -1237,8 +1258,16 @@ func TransferESDTNFTExecuteByUserWithTypedArgs(
 
 	output := host.Output()
 
-	gasToUse := metering.GasSchedule().BaseOpsAPICost.TransferValue * uint64(len(transfers))
-	err := metering.UseGasBounded(gasToUse)
+	gasToUse, err := computeTransferBatchBaseGas(
+		metering.GasSchedule().BaseOpsAPICost.TransferValue,
+		len(transfers),
+	)
+	if err != nil {
+		FailExecution(host, err)
+		return 1
+	}
+
+	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		FailExecution(host, err)
 		return 1
@@ -2286,7 +2315,8 @@ func (context *VMHooksImpl) GetStorageLock(keyOffset executor.MemPtr, keyLength 
 
 	timeLock := big.NewInt(0).SetBytes(data).Int64()
 
-	// TODO if timelock <= currentTimeStamp { fail somehow }
+	// GetStorageLock is a raw storage read helper. Expiry enforcement belongs
+	// to IsStorageLocked(), which compares the returned timestamp to block time.
 
 	return timeLock
 }
@@ -3867,7 +3897,7 @@ func (context *VMHooksImpl) getArgumentsFromMemory(
 	argumentsLengthOffset executor.MemPtr,
 	dataOffset executor.MemPtr,
 ) ([][]byte, int32, error) {
-	if numArguments < 0 {
+	if numArguments < 0 || numArguments > maxNumArgumentsFromMemory {
 		return nil, 0, fmt.Errorf("negative numArguments (%d)", numArguments)
 	}
 
@@ -3915,4 +3945,35 @@ func executeOnDestContextFromAPI(host vmhost.VMHost, input *vmcommon.ContractCal
 	}
 
 	return vmOutput, err
+}
+
+func computeSignalErrorGas(baseGas uint64, persistPerByte uint64, messageLength executor.MemLength) (uint64, error) {
+	if messageLength < 0 {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	lengthGas, err := math.MulUint64WithErr(persistPerByte, uint64(messageLength))
+	if err != nil {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	totalGas, err := math.AddUint64WithErr(baseGas, lengthGas)
+	if err != nil {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	return totalGas, nil
+}
+
+func computeTransferBatchBaseGas(transferValueGas uint64, numTransfers int) (uint64, error) {
+	if numTransfers < 0 {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	totalGas, err := math.MulUint64WithErr(transferValueGas, uint64(numTransfers))
+	if err != nil {
+		return 0, vmhost.ErrArgOutOfRange
+	}
+
+	return totalGas, nil
 }
