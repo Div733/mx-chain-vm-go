@@ -238,7 +238,7 @@ func (context *asyncContext) PopSetActiveState() {
 	context.childResults = prevState.childResults
 	context.callsCounter = prevState.callsCounter
 	context.totalCallsCounter = prevState.totalCallsCounter
-	context.gasAccumulated = math.AddUint64(context.gasAccumulated, prevState.gasAccumulated)
+	context.gasAccumulated, _ = math.AddUint64WithErr(context.gasAccumulated, prevState.gasAccumulated)
 }
 
 // Clone creates a clone of the given context
@@ -354,7 +354,10 @@ func (context *asyncContext) SetContextCallback(callbackName string, data []byte
 	}
 
 	metering := context.host.Metering()
-	gasToLock := math.AddUint64(gas, metering.ComputeExtraGasLockedForAsync())
+	gasToLock, err := math.AddUint64WithErr(gas, metering.ComputeExtraGasLockedForAsync())
+	if err != nil {
+		return vmhost.ErrNotEnoughGas
+	}
 	err = metering.UseGasBounded(gasToLock)
 	if err != nil {
 		return err
@@ -516,7 +519,11 @@ func (context *asyncContext) RegisterAsyncCall(groupID string, call *vmhost.Asyn
 	}
 
 	if shouldLockGas {
-		call.GasLocked = math.AddUint64(call.GasLocked, metering.ComputeExtraGasLockedForAsync())
+		var lockErr error
+		call.GasLocked, lockErr = math.AddUint64WithErr(call.GasLocked, metering.ComputeExtraGasLockedForAsync())
+		if lockErr != nil {
+			return vmhost.ErrNotEnoughGas
+		}
 	}
 
 	err := metering.UseGasForAsyncStep()
@@ -993,16 +1000,16 @@ func computeDataLengthFromArguments(function string, arguments [][]byte) int {
 	hexSize := uint64(2)
 	dataLength := uint64(len(function))
 	for _, argument := range arguments {
-		dataLength = math.AddUint64(dataLength, separator)
-		encodedArgumentLength := math.MulUint64(uint64(len(argument)), hexSize)
-		dataLength = math.AddUint64(dataLength, encodedArgumentLength)
+		dataLength, _ = math.AddUint64WithErr(dataLength, separator)
+		encodedArgumentLength, _ := math.MulUint64WithErr(uint64(len(argument)), hexSize)
+		dataLength, _ = math.AddUint64WithErr(dataLength, encodedArgumentLength)
 	}
 
 	return int(dataLength)
 }
 
 func (context *asyncContext) accumulateGas(gas uint64) {
-	context.gasAccumulated = math.AddUint64(context.gasAccumulated, gas)
+	context.gasAccumulated, _ = math.AddUint64WithErr(context.gasAccumulated, gas)
 	logAsync.Trace("async gas accumulated", "gas", context.gasAccumulated)
 }
 

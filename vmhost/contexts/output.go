@@ -515,7 +515,7 @@ func AppendOutputTransfers(account *vmcommon.OutputAccount, existingTransfers []
 	account.OutputTransfers = append(existingTransfers, transfers...)
 	for _, transfer := range transfers {
 		account.BytesConsumedByTxAsNetworking =
-			math.AddUint64(account.BytesConsumedByTxAsNetworking, uint64(len(transfer.Data)))
+			func() uint64 { v, _ := math.AddUint64WithErr(account.BytesConsumedByTxAsNetworking, uint64(len(transfer.Data))); return v }()
 	}
 }
 

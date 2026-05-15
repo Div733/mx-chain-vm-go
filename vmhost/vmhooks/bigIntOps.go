@@ -99,7 +99,11 @@ func (context *VMHooksImpl) BigIntGetSignedArgument(id int32, destinationHandle 
 	}
 
 	if enableEpochsHandler.IsFlagEnabled(vmhost.BarnardOpcodesFlag) {
-		gasToUse = math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(args[id])))
+		gasToUse, err = math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(args[id])))
+		if err != nil {
+			context.FailExecution(vmhost.ErrNotEnoughGas)
+			return
+		}
 		err = metering.UseGasBounded(gasToUse)
 		if err != nil {
 			context.FailExecution(err)
@@ -376,7 +380,11 @@ func (context *VMHooksImpl) BigIntGetUnsignedBytes(referenceHandle int32, byteOf
 		return -1
 	}
 
-	gasToUse = math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(bytes)))
+	gasToUse, err = math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(bytes)))
+	if err != nil {
+		context.FailExecution(vmhost.ErrNotEnoughGas)
+		return -1
+	}
 	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		context.FailExecution(err)
@@ -413,7 +421,11 @@ func (context *VMHooksImpl) BigIntGetSignedBytes(referenceHandle int32, byteOffs
 		return -1
 	}
 
-	gasToUse = math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(bytes)))
+	gasToUse, err = math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(bytes)))
+	if err != nil {
+		context.FailExecution(vmhost.ErrNotEnoughGas)
+		return -1
+	}
 	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		context.FailExecution(err)
@@ -443,7 +455,11 @@ func (context *VMHooksImpl) BigIntSetUnsignedBytes(destinationHandle int32, byte
 		return
 	}
 
-	gasToUse = math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(bytes)))
+	gasToUse, err = math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(bytes)))
+	if err != nil {
+		context.FailExecution(vmhost.ErrNotEnoughGas)
+		return
+	}
 	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		context.FailExecution(err)
@@ -474,7 +490,11 @@ func (context *VMHooksImpl) BigIntSetSignedBytes(destinationHandle int32, byteOf
 		return
 	}
 
-	gasToUse = math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(bytes)))
+	gasToUse, err = math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(bytes)))
+	if err != nil {
+		context.FailExecution(vmhost.ErrNotEnoughGas)
+		return
+	}
 	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		context.FailExecution(err)
@@ -1259,7 +1279,11 @@ func (context *VMHooksImpl) BigIntFinishUnsigned(referenceHandle int32) {
 	}
 	bigIntBytes := value.Bytes()
 
-	gasToUse = math.MulUint64(metering.GasSchedule().BaseOperationCost.PersistPerByte, uint64(len(value.Bytes())))
+	gasToUse, err = math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.PersistPerByte, uint64(len(value.Bytes())))
+	if err != nil {
+		context.FailExecution(vmhost.ErrNotEnoughGas)
+		return
+	}
 	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		context.FailExecution(err)
@@ -1291,7 +1315,11 @@ func (context *VMHooksImpl) BigIntFinishSigned(referenceHandle int32) {
 	}
 	bigInt2cBytes := twos.ToBytes(value)
 
-	gasToUse = math.MulUint64(metering.GasSchedule().BaseOperationCost.PersistPerByte, uint64(len(bigInt2cBytes)))
+	gasToUse, err = math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.PersistPerByte, uint64(len(bigInt2cBytes)))
+	if err != nil {
+		context.FailExecution(vmhost.ErrNotEnoughGas)
+		return
+	}
 	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		context.FailExecution(err)
@@ -1327,7 +1355,11 @@ func BigIntToStringWithHost(host vmhost.VMHost, bigIntHandle int32, destinationH
 
 	resultStr := value.String()
 
-	gasToUse = math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(resultStr)))
+	gasToUse, err = math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(len(resultStr)))
+	if err != nil {
+		FailExecution(host, vmhost.ErrNotEnoughGas)
+		return
+	}
 	err = metering.UseGasBounded(gasToUse)
 	if err != nil {
 		FailExecution(host, err)

@@ -355,12 +355,21 @@ func ReturnCodeToBytes(returnCode vmcommon.ReturnCode) []byte {
 
 func (context *asyncContext) computeGasLimitForCallback(asyncCall *vmhost.AsyncCall, vmOutput *vmcommon.VMOutput, dataLength int) (uint64, error) {
 	metering := context.host.Metering()
-	gasLimit := math.AddUint64(vmOutput.GasRemaining, asyncCall.GetGasLocked())
+	gasLimit, err := math.AddUint64WithErr(vmOutput.GasRemaining, asyncCall.GetGasLocked())
+	if err != nil {
+		return 0, vmhost.ErrNotEnoughGas
+	}
 
 	gasToUse := metering.GasSchedule().BaseOpsAPICost.AsyncCallStep
 	copyPerByte := metering.GasSchedule().BaseOperationCost.DataCopyPerByte
-	gas := math.MulUint64(copyPerByte, uint64(dataLength))
-	gasToUse = math.AddUint64(gasToUse, gas)
+	gas, err := math.MulUint64WithErr(copyPerByte, uint64(dataLength))
+	if err != nil {
+		return 0, vmhost.ErrNotEnoughGas
+	}
+	gasToUse, err = math.AddUint64WithErr(gasToUse, gas)
+	if err != nil {
+		return 0, vmhost.ErrNotEnoughGas
+	}
 	if gasLimit <= gasToUse {
 		return 0, vmhost.ErrNotEnoughGas
 	}

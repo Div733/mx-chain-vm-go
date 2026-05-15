@@ -19,7 +19,6 @@ import (
 )
 
 func (host *vmHost) doRunSmartContractCreate(input *vmcommon.ContractCreateInput) *vmcommon.VMOutput {
-	host.InitState()
 	defer func() {
 		errs := host.GetRuntimeErrors()
 		if errs != nil {
@@ -117,7 +116,6 @@ func (host *vmHost) performCodeDeploymentAtContractUpgrade(input vmhost.CodeDepl
 
 // doRunSmartContractUpgrade upgrades a contract directly
 func (host *vmHost) doRunSmartContractUpgrade(input *vmcommon.ContractCallInput) *vmcommon.VMOutput {
-	host.InitState()
 	defer func() {
 		errs := host.GetRuntimeErrors()
 		if errs != nil {
@@ -193,7 +191,6 @@ func (host *vmHost) doRunSmartContractDelete(input *vmcommon.ContractCallInput) 
 }
 
 func (host *vmHost) doRunSmartContractCall(input *vmcommon.ContractCallInput) *vmcommon.VMOutput {
-	host.InitState()
 	defer func() {
 		errs := host.GetRuntimeErrors()
 		if errs != nil {
@@ -1241,13 +1238,12 @@ func (host *vmHost) callSCMethodAsynchronousCallBack() error {
 			_ = metering.UseGasBounded(metering.GasLeft())
 		}
 
-		// TODO matei-p R2 Returning an error here will cause the VMOutput to be
-		// empty (due to CreateVMOutputInCaseOfError()). But in release 2 of
-		// Promises, CreateVMOutputInCaseOfError() should still contain storage
-		// deletions caused by AsyncContext cleanup, even if callbackErr != nil and
-		// was returned here. The storage deletions MUST be persisted in the data
-		// trie once R2 goes live.
 		if !isCallComplete {
+			// Persist async context storage deletions even on callback failure.
+			// Without this, stale async context entries are left in the data trie
+			// permanently because CreateVMOutputInCaseOfError produces an empty
+			// VMOutput that discards the deletions from AsyncContext cleanup.
+			_ = async.Save()
 			return callbackErr
 		}
 	}

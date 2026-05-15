@@ -265,7 +265,7 @@ func (context *managedTypesContext) ConsumeGasForThisIntNumberOfBytes(byteLen in
 	gasToUse := uint64(0)
 	metering := context.host.Metering()
 	if byteLen > maxBigIntByteLenForNormalCost {
-		gasToUse = math.MulUint64(uint64(byteLen), metering.GasSchedule().BigIntAPICost.CopyPerByteForTooBig)
+		gasToUse, _ = math.MulUint64WithErr(uint64(byteLen), metering.GasSchedule().BigIntAPICost.CopyPerByteForTooBig)
 		err := context.useGasBoundedWithBackwardCompatibility(gasToUse)
 		if err != nil {
 			return err
@@ -278,7 +278,7 @@ func (context *managedTypesContext) ConsumeGasForThisIntNumberOfBytes(byteLen in
 // ConsumeGasForBytes uses gas for the given bytes
 func (context *managedTypesContext) ConsumeGasForBytes(bytes []byte) error {
 	metering := context.host.Metering()
-	gasToUse := math.MulUint64(uint64(len(bytes)), metering.GasSchedule().BaseOperationCost.DataCopyPerByte)
+	gasToUse, _ := math.MulUint64WithErr(uint64(len(bytes)), metering.GasSchedule().BaseOperationCost.DataCopyPerByte)
 	return context.useGasBoundedWithBackwardCompatibility(gasToUse)
 }
 

@@ -34,7 +34,12 @@ var MaximumRuntimeInstanceStackSize = uint64(10)
 var _ vmhost.VMHost = (*vmHost)(nil)
 var _ scenexec.VMInterface = (*vmHost)(nil)
 
+type destroyableExecutor interface {
+	Destroy()
+}
+
 const minExecutionTimeout = time.Second
+const maxExecutionTimeout = 30 * time.Second
 const internalVMErrors = "internalVMErrors"
 
 // allFlags must have all flags used by mx-chain-vm-go in the current version
@@ -136,7 +141,11 @@ func NewVMHost(
 	}
 	newExecutionTimeout := time.Duration(hostParameters.TimeOutForSCExecutionInMilliseconds) * time.Millisecond
 	if newExecutionTimeout > minExecutionTimeout {
-		host.executionTimeout = newExecutionTimeout
+		if newExecutionTimeout > maxExecutionTimeout {
+			host.executionTimeout = maxExecutionTimeout
+		} else {
+			host.executionTimeout = newExecutionTimeout
+		}
 	}
 
 	host.blockchainContext, err = contexts.NewBlockchainContext(host, blockChainHook)
@@ -309,6 +318,9 @@ func (host *vmHost) close() {
 func (host *vmHost) Close() error {
 	host.mutExecution.Lock()
 	host.close()
+	if destroyable, ok := host.runtimeContext.GetVMExecutor().(destroyableExecutor); ok {
+		destroyable.Destroy()
+	}
 	host.closingInstance = true
 	host.mutExecution.Unlock()
 
@@ -418,6 +430,7 @@ func (host *vmHost) RunSmartContractCreate(input *vmcommon.ContractCreateInput) 
 			close(done)
 		}()
 
+		host.InitState()
 		vmOutput = host.doRunSmartContractCreate(input)
 		host.CompleteLogEntriesWithCallType(vmOutput, vmhost.DeploySmartContractString)
 
@@ -483,6 +496,7 @@ func (host *vmHost) RunSmartContractCall(input *vmcommon.ContractCallInput) (vmO
 			close(done)
 		}()
 
+		host.InitState()
 		switch input.Function {
 		case vmhost.UpgradeFunctionName:
 			vmOutput = host.doRunSmartContractUpgrade(input)
@@ -551,12 +565,18 @@ func (host *vmHost) AreInSameShard(leftAddress []byte, rightAddress []byte) bool
 // IsAllowedToExecute returns true if the special opcode is allowed to be run by the address
 func (host *vmHost) IsAllowedToExecute(opcode string) bool {
 	mapAddresses, ok := host.mapOpcodeAddressIsAllowed[opcode]
-	if !ok {
-		return false
+	if ok {
+		_, ok = mapAddresses[string(host.Runtime().GetContextAddress())]
+		if ok {
+			return true
+		}
 	}
 
-	_, ok = mapAddresses[string(host.Runtime().GetContextAddress())]
-	return ok
+	if opcode == "managedDRWASyncMirror" {
+		return host.Blockchain().IsAuthorizedDRWASyncCaller(host.Runtime().GetContextAddress())
+	}
+
+	return false
 }
 
 // IsInterfaceNil returns true if there is no value under the interface

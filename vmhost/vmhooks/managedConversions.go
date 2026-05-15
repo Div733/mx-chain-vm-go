@@ -227,7 +227,10 @@ func readDestinationArguments(
 	}
 	vmInput.arguments = data
 
-	gasToUse := math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, actualLen)
+	gasToUse, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, actualLen)
+	if err != nil {
+		return nil, vmhost.ErrNotEnoughGas
+	}
 	err = metering.UseGasBounded(gasToUse)
 	if err != nil && host.Runtime().UseGasBoundedShouldFailExecution() {
 		return nil, err

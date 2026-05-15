@@ -140,7 +140,10 @@ func (context *storageContext) useGasForValueIfNeeded(value []byte, usedCache bo
 	metering := context.host.Metering()
 	if !usedCache {
 		costPerByte := metering.GasSchedule().BaseOperationCost.DataCopyPerByte
-		gasToUse := math.MulUint64(costPerByte, uint64(len(value)))
+		gasToUse, err := math.MulUint64WithErr(costPerByte, uint64(len(value)))
+		if err != nil {
+			return vmhost.ErrNotEnoughGas
+		}
 		return metering.UseGasBounded(gasToUse)
 	}
 
@@ -155,7 +158,10 @@ func (context *storageContext) useExtraGasForKeyIfNeeded(key []byte, usedCache b
 	}
 
 	if !usedCache {
-		gasToUse := math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(extraBytes))
+		gasToUse, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(extraBytes))
+		if err != nil {
+			return vmhost.ErrNotEnoughGas
+		}
 		return metering.UseGasBounded(gasToUse)
 	}
 
@@ -409,23 +415,41 @@ func (context *storageContext) changeStorageUpdate(key []byte, value []byte, sto
 func (context *storageContext) computeGasForSmallerValues(newValueExtraLength int, length int) (uint64, uint64) {
 	metering := context.host.Metering()
 	newValueExtraLength = -newValueExtraLength
-	useGas := math.MulUint64(metering.GasSchedule().BaseOperationCost.PersistPerByte, uint64(length))
-	freeGas := math.MulUint64(metering.GasSchedule().BaseOperationCost.ReleasePerByte, uint64(newValueExtraLength))
+	useGas, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.PersistPerByte, uint64(length))
+	if err != nil {
+		return math.MaxUint64Value, 0
+	}
+	freeGas, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.ReleasePerByte, uint64(newValueExtraLength))
+	if err != nil {
+		return math.MaxUint64Value, 0
+	}
 	return useGas, freeGas
 }
 
 func (context *storageContext) computeGasForBiggerValues(lengthOldValue int, newValueExtraLength int) (uint64, uint64) {
 	metering := context.host.Metering()
-	useGas := math.MulUint64(metering.GasSchedule().BaseOperationCost.PersistPerByte, uint64(lengthOldValue))
-	newValStoreUseGas := math.MulUint64(metering.GasSchedule().BaseOperationCost.StorePerByte, uint64(newValueExtraLength))
-	useGas = math.AddUint64(useGas, newValStoreUseGas)
+	useGas, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.PersistPerByte, uint64(lengthOldValue))
+	if err != nil {
+		return math.MaxUint64Value, 0
+	}
+	newValStoreUseGas, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.StorePerByte, uint64(newValueExtraLength))
+	if err != nil {
+		return math.MaxUint64Value, 0
+	}
+	useGas, err = math.AddUint64WithErr(useGas, newValStoreUseGas)
+	if err != nil {
+		return math.MaxUint64Value, 0
+	}
 	return useGas, 0
 }
 
 func (context *storageContext) storageAdded(length int, key []byte, value []byte) (vmhost.StorageStatus, error) {
 	metering := context.host.Metering()
-	useGas := math.MulUint64(metering.GasSchedule().BaseOperationCost.StorePerByte, uint64(length))
-	err := metering.UseGasBounded(useGas)
+	useGas, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.StorePerByte, uint64(length))
+	if err != nil {
+		return vmhost.StorageUnchanged, vmhost.ErrNotEnoughGas
+	}
+	err = metering.UseGasBounded(useGas)
 	if err != nil {
 		return vmhost.StorageUnchanged, err
 	}
@@ -436,7 +460,10 @@ func (context *storageContext) storageAdded(length int, key []byte, value []byte
 
 func (context *storageContext) storageDeleted(lengthOldValue int, key []byte) (vmhost.StorageStatus, error) {
 	metering := context.host.Metering()
-	freeGas := math.MulUint64(metering.GasSchedule().BaseOperationCost.ReleasePerByte, uint64(lengthOldValue))
+	freeGas, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.ReleasePerByte, uint64(lengthOldValue))
+	if err != nil {
+		freeGas = 0
+	}
 	metering.FreeGas(freeGas)
 
 	logStorage.Trace("storage deleted", "key", key)
@@ -456,11 +483,14 @@ func (context *storageContext) storageUnchanged(length int, usedCache bool, key 
 
 func (context *storageContext) computeGasForUnchangedValue(length int, usedCache bool) uint64 {
 	metering := context.host.Metering()
-	useGas := uint64(0)
 	if !usedCache {
-		useGas = math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(length))
+		useGas, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(length))
+		if err != nil {
+			return math.MaxUint64Value
+		}
+		return useGas
 	}
-	return useGas
+	return 0
 }
 
 func (context *storageContext) getOldValue(storageUpdates map[string]*vmcommon.StorageUpdate, key []byte) ([]byte, bool, error) {
@@ -489,11 +519,14 @@ func (context *storageContext) getOldValue(storageUpdates map[string]*vmcommon.S
 func (context *storageContext) computeGasForKey(key []byte, usedCache bool) uint64 {
 	metering := context.host.Metering()
 	extraBytes := len(key) - vmhost.AddressLen
-	extraKeyLenGas := uint64(0)
 	if extraBytes > 0 && !usedCache {
-		extraKeyLenGas = math.MulUint64(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(extraBytes))
+		extraKeyLenGas, err := math.MulUint64WithErr(metering.GasSchedule().BaseOperationCost.DataCopyPerByte, uint64(extraBytes))
+		if err != nil {
+			return math.MaxUint64Value
+		}
+		return extraKeyLenGas
 	}
-	return extraKeyLenGas
+	return 0
 }
 
 // UseGasForStorageLoad - single spot of gas consumption for storage load
