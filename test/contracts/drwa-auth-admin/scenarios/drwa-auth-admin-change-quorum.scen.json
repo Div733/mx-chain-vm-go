@@ -1,0 +1,165 @@
+{
+    "name": "drwa auth admin change quorum guards",
+    "steps": [
+        {
+            "step": "setState",
+            "accounts": {
+                "address:owner": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer1": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer2": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer3": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer4": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer5": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                }
+            },
+            "newAddresses": [
+                {
+                    "creatorAddress": "address:owner",
+                    "creatorNonce": "0",
+                    "newAddress": "sc:drwa_auth_admin"
+                }
+            ],
+            "currentBlockInfo": {
+                "blockRound": "1"
+            },
+            "authorizedDRWASyncCallers": [
+                "sc:drwa_policy_registry",
+                "sc:drwa_asset_manager",
+                "sc:drwa_identity_registry",
+                "sc:drwa_attestation",
+                "sc:drwa_auth_admin"
+            ]
+        },
+        {
+            "step": "scDeploy",
+            "id": "deploy",
+            "tx": {
+                "from": "address:owner",
+                "contractCode": "mxsc:../output/drwa-auth-admin.mxsc.json",
+                "arguments": [
+                    "3",
+                    "100000",
+                    "address:signer1",
+                    "address:signer2",
+                    "address:signer3",
+                    "address:signer4",
+                    "address:signer5"
+                ],
+                "gasLimit": "80,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "0",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "propose-change-quorum",
+            "tx": {
+                "from": "address:signer1",
+                "to": "sc:drwa_auth_admin",
+                "function": "proposeChangeQuorum",
+                "arguments": [
+                    "6"
+                ],
+                "gasLimit": "80,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "0",
+                "out": [
+                    "1"
+                ],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "sign-change-quorum-2",
+            "tx": {
+                "from": "address:signer2",
+                "to": "sc:drwa_auth_admin",
+                "function": "sign",
+                "arguments": [
+                    "1"
+                ],
+                "gasLimit": "50,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "0",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "sign-change-quorum-3",
+            "tx": {
+                "from": "address:signer3",
+                "to": "sc:drwa_auth_admin",
+                "function": "sign",
+                "arguments": [
+                    "1"
+                ],
+                "gasLimit": "50,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "0",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "setState",
+            "currentBlockInfo": {
+                "blockRound": "14402"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "perform-invalid-quorum",
+            "tx": {
+                "from": "address:signer1",
+                "to": "sc:drwa_auth_admin",
+                "function": "performAction",
+                "arguments": [
+                    "1"
+                ],
+                "gasLimit": "80,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "4",
+                "message": "str:quorum exceeds signer count",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        }
+    ]
+}

@@ -1,0 +1,193 @@
+{
+    "name": "drwa auth admin denial signals",
+    "steps": [
+        {
+            "step": "setState",
+            "accounts": {
+                "address:owner": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer1": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer2": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer3": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer4": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:signer5": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                },
+                "address:outsider": {
+                    "nonce": "0",
+                    "balance": "1,000,000"
+                }
+            },
+            "newAddresses": [
+                {
+                    "creatorAddress": "address:owner",
+                    "creatorNonce": "0",
+                    "newAddress": "sc:drwa_auth_admin"
+                }
+            ],
+            "currentBlockInfo": {
+                "blockRound": "1"
+            },
+            "authorizedDRWASyncCallers": [
+                "sc:drwa_policy_registry",
+                "sc:drwa_asset_manager",
+                "sc:drwa_identity_registry",
+                "sc:drwa_attestation",
+                "sc:drwa_auth_admin"
+            ]
+        },
+        {
+            "step": "scDeploy",
+            "id": "deploy",
+            "tx": {
+                "from": "address:owner",
+                "contractCode": "mxsc:../output/drwa-auth-admin.mxsc.json",
+                "arguments": [
+                    "3",
+                    "5",
+                    "address:signer1",
+                    "address:signer2",
+                    "address:signer3",
+                    "address:signer4",
+                    "address:signer5"
+                ],
+                "gasLimit": "80,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "0",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "outsider-propose",
+            "tx": {
+                "from": "address:outsider",
+                "to": "sc:drwa_auth_admin",
+                "function": "proposeUpdateCallerAddress",
+                "arguments": [
+                    "str:auth_admin",
+                    "str:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                ],
+                "gasLimit": "80,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "4",
+                "message": "str:caller not a signer",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "propose-update",
+            "tx": {
+                "from": "address:signer1",
+                "to": "sc:drwa_auth_admin",
+                "function": "proposeUpdateCallerAddress",
+                "arguments": [
+                    "str:auth_admin",
+                    "str:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                ],
+                "gasLimit": "80,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "0",
+                "out": [
+                    "1"
+                ],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "perform-without-quorum",
+            "tx": {
+                "from": "address:signer1",
+                "to": "sc:drwa_auth_admin",
+                "function": "performAction",
+                "arguments": [
+                    "1"
+                ],
+                "gasLimit": "80,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "4",
+                "message": "str:insufficient approvals",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "setState",
+            "currentBlockInfo": {
+                "blockRound": "10"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "sign-after-expiry",
+            "tx": {
+                "from": "address:signer2",
+                "to": "sc:drwa_auth_admin",
+                "function": "sign",
+                "arguments": [
+                    "1"
+                ],
+                "gasLimit": "50,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "0",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        },
+        {
+            "step": "scCall",
+            "id": "perform-expired",
+            "tx": {
+                "from": "address:signer1",
+                "to": "sc:drwa_auth_admin",
+                "function": "performAction",
+                "arguments": [
+                    "1"
+                ],
+                "gasLimit": "80,000,000",
+                "gasPrice": "0"
+            },
+            "expect": {
+                "status": "4",
+                "message": "str:action expired",
+                "out": [],
+                "gas": "*",
+                "refund": "*"
+            }
+        }
+    ]
+}
