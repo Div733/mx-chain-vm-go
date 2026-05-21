@@ -13,6 +13,7 @@ import (
 	scenexec "github.com/multiversx/mx-chain-scenario-go/scenario/executor"
 	scenio "github.com/multiversx/mx-chain-scenario-go/scenario/io"
 	"github.com/multiversx/mx-chain-scenario-go/worldmock"
+	contextmock "github.com/multiversx/mx-chain-vm-go/mock/context"
 	vmcommon "github.com/multiversx/mx-chain-vm-common-go"
 	"github.com/multiversx/mx-chain-vm-go/executor"
 	executorwrapper "github.com/multiversx/mx-chain-vm-go/executor/wrapper"
@@ -46,6 +47,7 @@ type ScenariosTestBuilder struct {
 	enableEpochsHandler vmcommon.EnableEpochsHandler
 	currentError        error
 	overrideVMType      []byte
+	withDRWASync        bool
 }
 
 // ScenariosTest will create a new ScenariosTestBuilder instance
@@ -116,6 +118,12 @@ func (mtb *ScenariosTestBuilder) WithVMType(overrideVMType []byte) *ScenariosTes
 	return mtb
 }
 
+// WithDRWASync enables the DRWA sync hooks on the mock world
+func (mtb *ScenariosTestBuilder) WithDRWASync() *ScenariosTestBuilder {
+	mtb.withDRWASync = true
+	return mtb
+}
+
 // Run will start the testing process
 func (mtb *ScenariosTestBuilder) Run() *ScenariosTestBuilder {
 	if check.IfNil(mtb.executorFactory) {
@@ -137,6 +145,17 @@ func (mtb *ScenariosTestBuilder) Run() *ScenariosTestBuilder {
 	defer scenarioExecutor.Close()
 
 	scenarioExecutor.World.EnableEpochsHandler = mtb.enableEpochsHandler
+
+	if mtb.withDRWASync {
+		scenarioExecutor.World.ProvidedBlockchainHook = &contextmock.BlockchainHookStub{
+			ApplyDRWASyncEnvelopeBytesCalled: func(_ []byte, _ []byte) error {
+				return nil
+			},
+			QueryDRWANativeGovernanceCalled: func(_ uint32, _ []byte) ([]byte, error) {
+				return nil, nil
+			},
+		}
+	}
 
 	fileResolver := scenio.NewDefaultFileResolver()
 	for pathInTest, actualPath := range mtb.pathReplacements {

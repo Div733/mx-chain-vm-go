@@ -54,6 +54,11 @@ const (
 	managedIsBuiltinFunction                     = "managedIsBuiltinFunction"
 	managedMultiTransferESDTNFTExecuteByUser     = "managedMultiTransferESDTNFTExecuteByUser"
 	managedMultiTransferESDTNFTExecuteWithReturn = "managedMultiTransferESDTNFTExecuteByWithReturn"
+	managedDRWASyncMirrorName                    = "managedDRWASyncMirror"
+	managedDRWANativeGovernanceQueryName         = "managedDRWANativeGovernanceQuery"
+	maxDRWASyncPayloadBytes                      = 1 << 20
+	maxDRWASyncFieldLen                          = 64 * 1024
+	maxDRWASyncOps                               = 256
 )
 
 const EGLDTokenName = "EGLD-000000" // TODO: maybe move to core?
@@ -1675,4 +1680,290 @@ func ManagedIsBuiltinFunctionWithHost(host vmhost.VMHost, functionNameHandle int
 	}
 
 	return 0
+}
+
+// ManagedDRWASyncMirror VMHooks implementation.
+// @autogenerate(VMHooks)
+func (context *VMHooksImpl) ManagedDRWASyncMirror(payloadHandle int32) int32 {
+	host := context.GetVMHost()
+	if !host.IsAllowedToExecute(managedDRWASyncMirrorName) {
+		FailExecution(host, vmhost.ErrOpcodeIsNotAllowed)
+		return 1
+	}
+
+	managedType := context.GetManagedTypesContext()
+	blockchain := context.GetBlockchainContext()
+	metering := context.GetMeteringContext()
+	runtime := context.GetRuntimeContext()
+
+	gasToUse := metering.GasSchedule().ManagedBufferAPICost.MBufferGetBytes
+	err := metering.UseGasBoundedAndAddTracedGas(managedDRWASyncMirrorName, gasToUse)
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+
+	payload, err := managedType.GetBytes(payloadHandle)
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+	err = managedType.ConsumeGasForBytes(payload)
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+	if len(payload) > maxDRWASyncPayloadBytes {
+		context.FailExecution(errors.New("DRWA sync payload too large"))
+		return 1
+	}
+	if hasZeroDRWASyncHashPrefix(payload) {
+		context.FailExecution(vmhost.ErrInvalidArgument)
+		return 1
+	}
+
+	// Count operations in the payload to charge per-operation state-write gas.
+	// The envelope binary format is:
+	// [32-byte hash] || [schema_version:u16] || [caller_tag:u8] || payload.
+	// Each write touches at minimum one trie node, so we charge StorageStore
+	// gas per operation.
+	opCount, ok := countDRWASyncOperations(payload)
+	if !ok {
+		context.FailExecution(vmhost.ErrInvalidArgument)
+		return 1
+	}
+	if opCount > 0 {
+		// Charge StorePerByte × drwaSyncMinBytesPerOp as the minimum write cost per
+		// operation.  This accounts for the trie node update triggered by each
+		// token-policy or holder-mirror write; the actual byte-proportional cost is
+		// already covered by ConsumeGasForBytes above.
+		const drwaSyncMinBytesPerOp = 64
+		perOpGas := metering.GasSchedule().BaseOperationCost.StorePerByte * drwaSyncMinBytesPerOp
+		writeGas, overflow := safeMulUint64(uint64(opCount), perOpGas)
+		if overflow {
+			context.FailExecution(errors.New("DRWA sync per-operation gas overflow"))
+			return 1
+		}
+		err = metering.UseGasBoundedAndAddTracedGas(managedDRWASyncMirrorName, writeGas)
+		if err != nil {
+			context.FailExecution(err)
+			return 1
+		}
+	}
+
+	err = blockchain.ApplyDRWASyncEnvelopeBytes(payload, runtime.GetContextAddress())
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+
+	return 0
+}
+
+// ManagedDRWANativeGovernanceQuery VMHooks implementation.
+// @autogenerate(VMHooks)
+func (context *VMHooksImpl) ManagedDRWANativeGovernanceQuery(queryType int32, keyHandle int32, destHandle int32) int32 {
+	managedType := context.GetManagedTypesContext()
+	blockchain := context.GetBlockchainContext()
+	metering := context.GetMeteringContext()
+
+	gasToUse := metering.GasSchedule().ManagedBufferAPICost.MBufferGetBytes
+	err := metering.UseGasBoundedAndAddTracedGas(managedDRWANativeGovernanceQueryName, gasToUse)
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+
+	if queryType < 0 {
+		context.FailExecution(vmhost.ErrInvalidArgument)
+		return 1
+	}
+
+	key, err := managedType.GetBytes(keyHandle)
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+	err = managedType.ConsumeGasForBytes(key)
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+	if len(key) == 0 || len(key) > maxDRWASyncFieldLen {
+		context.FailExecution(vmhost.ErrInvalidArgument)
+		return 1
+	}
+
+	result, err := blockchain.QueryDRWANativeGovernance(uint32(queryType), key)
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+	if len(result) > maxDRWASyncFieldLen {
+		context.FailExecution(errors.New("DRWA native governance query result too large"))
+		return 1
+	}
+	err = managedType.ConsumeGasForBytes(result)
+	if err != nil {
+		context.FailExecution(err)
+		return 1
+	}
+
+	managedType.SetBytes(destHandle, result)
+	return 0
+}
+
+func hasZeroDRWASyncHashPrefix(payload []byte) bool {
+	const hashLen = 32
+	if len(payload) < hashLen {
+		return false
+	}
+
+	for i := 0; i < hashLen; i++ {
+		if payload[i] != 0 {
+			return false
+		}
+	}
+
+	return true
+}
+
+// countDRWASyncOperations counts the number of sync operations encoded in a
+// binary DRWA sync payload.
+func countDRWASyncOperations(payload []byte) (int, bool) {
+	const (
+		hashLen                     = 32
+		schemaVersionLen            = 2
+		callerTagLen                = 1
+		headerLen                   = hashLen + schemaVersionLen + callerTagLen
+		drwaSyncEnvelopeSchemaV1    = 1
+		drwaSyncEnvelopeSchemaV2    = 2
+		maxDRWASyncOperationTypeTag = 8
+		recoveryScopeCountLen       = 2
+		recoveryOperationCountLen   = 2
+	)
+
+	if len(payload) < headerLen {
+		return 0, false
+	}
+
+	schemaVersion := int(payload[hashLen])<<8 | int(payload[hashLen+1])
+	if schemaVersion != drwaSyncEnvelopeSchemaV1 && schemaVersion != drwaSyncEnvelopeSchemaV2 {
+		return 0, false
+	}
+
+	data := payload[headerLen:]
+	if schemaVersion == drwaSyncEnvelopeSchemaV2 {
+		var ok bool
+		data, ok = skipLenPrefixed(data)
+		if !ok {
+			return 0, false
+		}
+		if len(data) < recoveryScopeCountLen {
+			return 0, false
+		}
+		scopeCount := int(data[0])<<8 | int(data[1])
+		data = data[recoveryScopeCountLen:]
+		for i := 0; i < scopeCount; i++ {
+			data, ok = skipLenPrefixed(data)
+			if !ok {
+				return 0, false
+			}
+		}
+		if len(data) < recoveryOperationCountLen {
+			return 0, false
+		}
+		opCount := int(data[0])<<8 | int(data[1])
+		data = data[recoveryOperationCountLen:]
+		if opCount > maxDRWASyncOps {
+			return 0, false
+		}
+		for i := 0; i < opCount; i++ {
+			var ok bool
+			data, ok = skipDRWASyncOperation(data, maxDRWASyncOperationTypeTag)
+			if !ok {
+				return 0, false
+			}
+		}
+		if len(data) != 0 {
+			return 0, false
+		}
+		return opCount, true
+	}
+
+	if len(data) == 0 {
+		return 0, true
+	}
+
+	count := 0
+	for len(data) > 0 {
+		if count >= maxDRWASyncOps {
+			return 0, false
+		}
+		var ok bool
+		data, ok = skipDRWASyncOperation(data, maxDRWASyncOperationTypeTag)
+		if !ok {
+			return 0, false
+		}
+
+		count++
+	}
+
+	return count, true
+}
+
+func skipDRWASyncOperation(data []byte, maxOperationTypeTag byte) ([]byte, bool) {
+	if len(data) < 1 {
+		return data, false
+	}
+	if data[0] > maxOperationTypeTag {
+		return data, false
+	}
+	data = data[1:]
+
+	var ok bool
+	data, ok = skipLenPrefixed(data)
+	if !ok {
+		return data, false
+	}
+	data, ok = skipLenPrefixed(data)
+	if !ok {
+		return data, false
+	}
+	if len(data) < 8 {
+		return data, false
+	}
+	data = data[8:]
+	data, ok = skipLenPrefixed(data)
+	if !ok {
+		return data, false
+	}
+
+	return data, true
+}
+
+func skipLenPrefixed(data []byte) ([]byte, bool) {
+	if len(data) < 4 {
+		return data, false
+	}
+	length := int(data[0])<<24 | int(data[1])<<16 | int(data[2])<<8 | int(data[3])
+	if length > maxDRWASyncFieldLen {
+		return data, false
+	}
+	data = data[4:]
+	if len(data) < length {
+		return data, false
+	}
+	return data[length:], true
+}
+
+func safeMulUint64(a, b uint64) (uint64, bool) {
+	if a == 0 || b == 0 {
+		return 0, false
+	}
+	result := a * b
+	if result/a != b {
+		return 0, true
+	}
+	return result, false
 }
